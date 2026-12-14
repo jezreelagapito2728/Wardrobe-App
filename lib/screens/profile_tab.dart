@@ -1,19 +1,135 @@
-import '../../utils/constants.dart';
-import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'dart:io';
-
-import 'add_item_page.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import '../../utils/constants.dart';
 import '../services/local_db.dart';
-import 'item_detail_page.dart';
-import 'outfit_detail_page.dart';
+import '../services/storage_service.dart';
+import 'outfit_pages.dart';
+import 'wardrobe_pages.dart';
 
+// ============================================================
+// Shared helpers (used by the navbar too)
+// ============================================================
 
+/// Bump this to make the profile tab reload its data
+/// (e.g. after an item / outfit / plan was added from the navbar).
+final ValueNotifier<int> wardrobeRefresh = ValueNotifier<int>(0);
 
+/// Opens the "Add New Item" sheet (camera / gallery) and then AddItemPage.
+Future<void> showAddItemOptions(BuildContext context) {
+  final outerContext = context;
+  return showModalBottomSheet(
+    context: context,
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    builder: (sheetContext) => Container(
+      decoration: BoxDecoration(
+        color: linen,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border.all(color: softSage.withValues(alpha: 0.2)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              margin: const EdgeInsets.only(top: 12),
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: softSage.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 24),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Add New Item',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: forestInk,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            _SheetActionTile(
+              icon: Icons.camera_alt_rounded,
+              title: 'Take Photo',
+              subtitle: 'Capture a new item with camera',
+              color: const Color(0xFF2D6A4F),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _pickImage(outerContext, ImageSource.camera);
+              },
+            ),
+            _SheetActionTile(
+              icon: Icons.photo_library_rounded,
+              title: 'Choose from Gallery',
+              subtitle: 'Select existing photos',
+              color: const Color(0xFF40916C),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _pickImage(outerContext, ImageSource.gallery);
+              },
+            ),
+            const SizedBox(height: 24),
+          ],
+        ),
+      ),
+    ),
+  );
+}
 
+Future<void> _pickImage(BuildContext context, ImageSource source) async {
+  final ImagePicker picker = ImagePicker();
+  try {
+    final XFile? image = await picker.pickImage(
+      source: source,
+      maxWidth: 1920,
+      maxHeight: 1080,
+      imageQuality: 85,
+    );
+    if (image == null) return;
+
+    final Uint8List? bytes = kIsWeb ? await image.readAsBytes() : null;
+    if (!context.mounted) return;
+
+    final result = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => AddItemPage(
+          isWeb: kIsWeb,
+          imageFile: kIsWeb ? null : File(image.path),
+          imageBytes: bytes,
+        ),
+      ),
+    );
+    if (result == true) wardrobeRefresh.value++;
+  } catch (e) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Failed to pick image: $e'),
+        backgroundColor: Colors.red.shade600,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+  }
+}
+
+// ============================================================
+// Profile Tab
+// ============================================================
 
 class ProfileTab extends StatefulWidget {
   const ProfileTab({super.key});
@@ -31,6 +147,7 @@ class _ProfileTabState extends State<ProfileTab> with SingleTickerProviderStateM
   List<Map<String, dynamic>> _items = [];
   List<Map<String, dynamic>> _outfits = [];
   Map<String, List<Map<String, dynamic>>> _categorizedItems = {};
+  String? _selectedCategory; // null = show all uploads
   bool _isLoading = true;
   String? _userName;
   String? _userEmail;
@@ -58,43 +175,46 @@ class _ProfileTabState extends State<ProfileTab> with SingleTickerProviderStateM
     ).animate(CurvedAnimation(parent: _animationController, curve: Curves.easeOutCubic));
 
     _animationController.forward();
+    wardrobeRefresh.addListener(_loadData);
     _loadData();
   }
 
   @override
   void dispose() {
+    wardrobeRefresh.removeListener(_loadData);
     _animationController.dispose();
     super.dispose();
   }
 
   Future<void> _loadData() async {
-    setState(() => _isLoading = true);
+    if (!mounted) return;
 
-    // Load user info
+    // Load user info (account name only - wardrobe data stays on the device)
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       try {
         final doc = await FirebaseFirestore.instance.collection('users').doc(user.uid).get();
         if (doc.exists) {
           final data = doc.data()!;
-          setState(() {
-            _userName = data['fullName'] ?? data['username'] ?? 'Wardrobe Owner';
-            _userEmail = data['email'];
-          });
+          if (mounted) {
+            setState(() {
+              _userName = data['fullName'] ?? data['username'] ?? 'Wardrobe Owner';
+              _userEmail = data['email'];
+            });
+          }
         }
       } catch (e) {
-        setState(() {
-          _userName = user.displayName ?? 'Wardrobe Owner';
-          _userEmail = user.email;
-        });
+        if (mounted) {
+          setState(() {
+            _userName = user.displayName ?? 'Wardrobe Owner';
+            _userEmail = user.email;
+          });
+        }
       }
     }
 
-    // Seed sample data if database is empty
-    await _dbHelper.seedSampleDataIfEmpty();
-
-    // Load items and outfits
-    final items = await _dbHelper.getItems();
+    // Load items and outfits (all local). Only your own uploads are shown.
+    final items = (await _dbHelper.getItems()).where(StorageService.hasPhoto).toList();
     final outfits = await _dbHelper.getAllOutfits();
 
     final categorized = <String, List<Map<String, dynamic>>>{};
@@ -117,105 +237,104 @@ class _ProfileTabState extends State<ProfileTab> with SingleTickerProviderStateM
     });
   }
 
-  Future<void> _pickImage(ImageSource source) async {
-    final ImagePicker picker = ImagePicker();
-    try {
-      final XFile? image = await picker.pickImage(
-        source: source,
-        maxWidth: 1920,
-        maxHeight: 1080,
-        imageQuality: 85,
-      );
-      if (image != null) {
-        final Uint8List? bytes = kIsWeb ? await image.readAsBytes() : null;
-        if (!mounted) return;
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (context) => AddItemPage(
-              isWeb: kIsWeb,
-              imageFile: kIsWeb ? null : File(image.path),
-              imageBytes: bytes,
-            ),
-          ),
-        ).then((result) {
-          if (result == true) _loadData();
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to pick image: $e'),
-          backgroundColor: Colors.red.shade600,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-      );
-    }
+  /// Simple profile completion: 25% each for name, email, items, outfits.
+  double get _completion {
+    var done = 0;
+    if (_userName != null && _userName!.isNotEmpty) done++;
+    if (_userEmail != null && _userEmail!.isNotEmpty) done++;
+    if (_items.isNotEmpty) done++;
+    if (_outfits.isNotEmpty) done++;
+    return done / 4;
   }
 
-  void _showAddOptions() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (context) => Container(
-        decoration: BoxDecoration(
-          color: linen,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border.all(color: softSage.withValues(alpha: 0.2)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              margin: const EdgeInsets.only(top: 12),
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: softSage.withValues(alpha: 0.4),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 24),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Text(
-                'Add New Item',
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: forestInk,
-                ),
-              ),
-            ),
-            const SizedBox(height: 24),
-            _SheetActionTile(
-              icon: Icons.camera_alt_rounded,
-              title: 'Take Photo',
-              subtitle: 'Capture a new item with camera',
-              color: const Color(0xFF2D6A4F),
-              onTap: () {
-                Navigator.pop(context);
-                _pickImage(ImageSource.camera);
-              },
-            ),
-            _SheetActionTile(
-              icon: Icons.photo_library_rounded,
-              title: 'Choose from Gallery',
-              subtitle: 'Select existing photos',
-              color: const Color(0xFF40916C),
-              onTap: () {
-                Navigator.pop(context);
-                _pickImage(ImageSource.gallery);
-              },
-            ),
-            const SizedBox(height: 24),
-          ],
+  String get _firstName {
+    final n = (_userName ?? '').trim();
+    if (n.isEmpty) return 'there';
+    return n.split(' ').first;
+  }
+
+  // ---------------- Your wardrobe -----------------------------------
+
+  List<Map<String, dynamic>> get _visibleItems => _selectedCategory == null
+      ? _items
+      : _categorizedItems[_selectedCategory] ?? [];
+
+  Future<void> _openItem(Map<String, dynamic> item) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ItemDetailPage(item: item)),
+    );
+    wardrobeRefresh.value++;
+  }
+
+  List<Widget> _wardrobeSlivers() {
+    final visible = _visibleItems;
+
+    return [
+      SliverToBoxAdapter(
+        child: _SectionHeader(
+          title: 'Your Wardrobe',
+          subtitle: _selectedCategory == null
+              ? '${_items.length} items'
+              : '${visible.length} in $_selectedCategory',
+          actionLabel: 'Add item',
+          onAction: () => showAddItemOptions(context),
         ),
       ),
-    );
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              for (final category in _categories)
+                Expanded(
+                  child: _CategoryChip(
+                    category: category,
+                    itemCount: _categorizedItems[category]?.length ?? 0,
+                    icon: _getCategoryIcon(category),
+                    color: _getCategoryColor(category),
+                    selected: _selectedCategory == category,
+                    // Tap again to go back to all items
+                    onTap: () => setState(() => _selectedCategory =
+                        _selectedCategory == category ? null : category),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      const SliverToBoxAdapter(child: SizedBox(height: 14)),
+      if (visible.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+            child: Text(
+              'No photos here yet. Tap "Add item" to upload one.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: forestInk.withValues(alpha: 0.5)),
+            ),
+          ),
+        )
+      else
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+              childAspectRatio: 0.75,
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (context, index) => _ItemGridCard(
+                item: visible[index],
+                onTap: () => _openItem(visible[index]),
+              ),
+              childCount: visible.length,
+            ),
+          ),
+        ),
+    ];
   }
 
   @override
@@ -231,150 +350,28 @@ class _ProfileTabState extends State<ProfileTab> with SingleTickerProviderStateM
 
     return Scaffold(
       backgroundColor: linen,
-      body: SafeArea(
-        child: FadeTransition(
-          opacity: _fadeAnimation,
-          child: SlideTransition(
-            position: _slideAnimation,
-            child: CustomScrollView(
-              slivers: [
-                // Profile Header
-                SliverToBoxAdapter(
-                  child: _ProfileHeader(
-                    userName: _userName,
-                    userEmail: _userEmail,
-                    itemCount: _items.length,
-                    outfitCount: _outfits.length,
-                    onAddItem: _showAddOptions,
-                    onRefresh: _loadData,
-                  ),
+      body: FadeTransition(
+        opacity: _fadeAnimation,
+        child: SlideTransition(
+          position: _slideAnimation,
+          child: CustomScrollView(
+            slivers: [
+              // ---------- Greeting header ----------
+              SliverToBoxAdapter(
+                child: _GreetingHeader(
+                  firstName: _firstName,
+                  completion: _completion,
                 ),
+              ),
 
-                // Categories
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
-                    child: Row(
-                      children: [
-                        Text(
-                          'Your Wardrobe',
-                          style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w700,
-                            color: forestInk,
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '${_items.length} items',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: forestInk.withValues(alpha: 0.5),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              // ---------- Your wardrobe ----------
+              ..._wardrobeSlivers(),
 
-                // Category Grid
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  sliver: SliverGrid(
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 12,
-                      mainAxisSpacing: 12,
-                      childAspectRatio: 1.1,
-                    ),
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final category = _categories[index];
-                        final items = _categorizedItems[category] ?? [];
-                        return _CategoryCard(
-                          category: category,
-                          itemCount: items.length,
-                          icon: _getCategoryIcon(category),
-                          color: _getCategoryColor(category),
-                          onTap: () => _navigateToCategory(category),
-                        );
-                      },
-                      childCount: _categories.length,
-                    ),
-                  ),
-                ),
-
-                // Recent Outfits
-                if (_outfits.isNotEmpty) ...[
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 32, 20, 12),
-                      child: Row(
-                        children: [
-                          Text(
-                            'Recent Outfits',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w700,
-                              color: forestInk,
-                            ),
-                          ),
-                          const Spacer(),
-                          TextButton(
-                            onPressed: () => Navigator.pushNamed(context, '/outfit-view'),
-                            child: Text(
-                              'View All',
-                              style: TextStyle(
-                                color: forestInk,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  SliverToBoxAdapter(
-                    child: SizedBox(
-                      height: 180,
-                      child: ListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 20),
-                        itemCount: _outfits.length.clamp(0, 5),
-                        itemBuilder: (context, index) {
-                          final outfit = _outfits[index];
-                          return _OutfitCard(
-                            outfit: outfit,
-                            onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => OutfitDetailPage(
-                                  outfit: outfit,
-                                  isWeb: kIsWeb,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                ],
-
-                const SliverToBoxAdapter(child: SizedBox(height: 40)),
-              ],
-            ),
+              // Extra room so the center navbar button never covers content
+              const SliverToBoxAdapter(child: SizedBox(height: 110)),
+            ],
           ),
         ),
-      ),
-    );
-  }
-
-  void _navigateToCategory(String category) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => CategoryItemsPage(category: category, items: _categorizedItems[category] ?? []),
       ),
     );
   }
@@ -398,438 +395,261 @@ class _ProfileTabState extends State<ProfileTab> with SingleTickerProviderStateM
   }
 }
 
-// ============ Profile Header ============
+// ============ Section header ============
 
-class _ProfileHeader extends StatelessWidget {
-  final String? userName;
-  final String? userEmail;
-  final int itemCount;
-  final int outfitCount;
-  final VoidCallback onAddItem;
-  final VoidCallback onRefresh;
+class _SectionHeader extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final String actionLabel;
+  final VoidCallback onAction;
 
-  const _ProfileHeader({
-    this.userName,
-    this.userEmail,
-    required this.itemCount,
-    required this.outfitCount,
-    required this.onAddItem,
-    required this.onRefresh,
+  const _SectionHeader({
+    required this.title,
+    required this.subtitle,
+    required this.actionLabel,
+    required this.onAction,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: linen,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: softSage.withValues(alpha: 0.2)),
-        boxShadow: [
-          BoxShadow(
-            color: forestInk.withValues(alpha: 0.04),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 28, 12, 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: forestInk,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: forestInk.withValues(alpha: 0.5),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextButton.icon(
+            onPressed: onAction,
+            icon: Icon(Icons.add_rounded, size: 18, color: forestInk),
+            label: Text(
+              actionLabel,
+              style: TextStyle(color: forestInk, fontWeight: FontWeight.w600),
+            ),
           ),
         ],
       ),
-      child: Column(
-        children: [
-          // Profile row
-          Row(
+    );
+  }
+}
+
+// ============ Greeting Header ============
+
+class _GreetingHeader extends StatelessWidget {
+  final String firstName;
+  final double completion;
+
+  const _GreetingHeader({required this.firstName, required this.completion});
+
+  @override
+  Widget build(BuildContext context) {
+    final percent = (completion * 100).round();
+
+    return Container(
+      width: double.infinity,
+      color: forestInk.withValues(alpha: 0.05),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 16, 22),
+          child: Row(
             children: [
-              // Avatar
-              Container(
-                width: 64,
-                height: 64,
-                decoration: BoxDecoration(
-                  color: forestInk.withValues(alpha: 0.08),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: softSage.withValues(alpha: 0.2)),
-                ),
-                child: Icon(
-                  Icons.person_rounded,
-                  size: 32,
-                  color: forestInk.withValues(alpha: 0.6),
-                ),
-              ),
-              const SizedBox(width: 16),
-              // Name & Email
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              // Avatar with progress ring + percent pill
+              SizedBox(
+                width: 68,
+                height: 76,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.topCenter,
                   children: [
-                    Text(
-                      userName ?? 'Wardrobe Owner',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        color: forestInk,
+                    SizedBox(
+                      width: 68,
+                      height: 68,
+                      child: CircularProgressIndicator(
+                        value: completion,
+                        strokeWidth: 3,
+                        color: const Color(0xFF29B6F6),
+                        backgroundColor: Colors.transparent,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    if (userEmail != null)
-                      Text(
-                        userEmail!,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: forestInk.withValues(alpha: 0.5),
+                    Positioned(
+                      top: 5,
+                      child: Container(
+                        width: 58,
+                        height: 58,
+                        decoration: BoxDecoration(
+                          color: linen,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: softSage.withValues(alpha: 0.3)),
+                        ),
+                        child: Icon(
+                          Icons.person_rounded,
+                          size: 32,
+                          color: forestInk.withValues(alpha: 0.6),
                         ),
                       ),
+                    ),
+                    Positioned(
+                      bottom: 0,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: linen,
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.08),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Text(
+                          '$percent%',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: forestInk,
+                          ),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
-              // Add button
-              Container(
-                decoration: BoxDecoration(
-                  color: forestInk.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(14),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Text(
+                  'Hey, $firstName!',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 26,
+                    fontWeight: FontWeight.w500,
+                    color: forestInk,
+                  ),
                 ),
-                child: IconButton(
-                  onPressed: onAddItem,
-                  icon: Icon(Icons.add_rounded, color: forestInk, size: 24),
-                  tooltip: 'Add Item',
-                ),
+              ),
+              IconButton(
+                onPressed: () {},
+                icon: Icon(Icons.local_fire_department_outlined, color: forestInk, size: 26),
+              ),
+              IconButton(
+                onPressed: () {},
+                icon: Icon(Icons.notifications_none_rounded, color: forestInk, size: 26),
+              ),
+              IconButton(
+                onPressed: () {},
+                icon: Icon(Icons.search_rounded, color: forestInk, size: 26),
               ),
             ],
           ),
-
-          const SizedBox(height: 24),
-
-          // Stats row
-          Row(
-            children: [
-              Expanded(
-                child: _StatItem(
-                  label: 'Items',
-                  value: '$itemCount',
-                  icon: Icons.checkroom_rounded,
-                  color: const Color(0xFF2D6A4F),
-                ),
-              ),
-              Container(
-                width: 1,
-                height: 40,
-                color: softSage.withValues(alpha: 0.2),
-              ),
-              Expanded(
-                child: _StatItem(
-                  label: 'Outfits',
-                  value: '$outfitCount',
-                  icon: Icons.design_services_rounded,
-                  color: const Color(0xFF40916C),
-                ),
-              ),
-              Container(
-                width: 1,
-                height: 40,
-                color: softSage.withValues(alpha: 0.2),
-              ),
-              Expanded(
-                child: _StatItem(
-                  label: 'Categories',
-                  value: '4',
-                  icon: Icons.category_rounded,
-                  color: const Color(0xFF52796F),
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _StatItem extends StatelessWidget {
-  final String label;
-  final String value;
-  final IconData icon;
-  final Color color;
+// ============ Category Chip ============
 
-  const _StatItem({
-    required this.label,
-    required this.value,
-    required this.icon,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(icon, color: color, size: 22),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          value,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w800,
-            color: forestInk,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: forestInk.withValues(alpha: 0.5),
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// ============ Category Card ============
-
-class _CategoryCard extends StatelessWidget {
+class _CategoryChip extends StatelessWidget {
   final String category;
   final int itemCount;
   final IconData icon;
   final Color color;
+  final bool selected;
   final VoidCallback onTap;
 
-  const _CategoryCard({
+  const _CategoryChip({
     required this.category,
     required this.itemCount,
     required this.icon,
     required this.color,
+    required this.selected,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: color.withValues(alpha: 0.2)),
-            color: color.withValues(alpha: 0.06),
-            boxShadow: [
-              BoxShadow(
-                color: color.withValues(alpha: 0.08),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(icon, color: Colors.white, size: 26),
-              ),
-              const Spacer(),
-              Text(
-                category,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: forestInk,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '$itemCount ${itemCount == 1 ? 'item' : 'items'}',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: forestInk.withValues(alpha: 0.5),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ============ Outfit Card ============
-
-class _OutfitCard extends StatelessWidget {
-  final Map<String, dynamic> outfit;
-  final VoidCallback onTap;
-
-  const _OutfitCard({required this.outfit, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Container(
-          width: 150,
-          margin: const EdgeInsets.only(right: 12),
-          decoration: BoxDecoration(
-            color: linen,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: softSage.withValues(alpha: 0.2)),
-            boxShadow: [
-              BoxShadow(
-                color: forestInk.withValues(alpha: 0.04),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Outfit image placeholder
-              Container(
-                height: 110,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: forestInk.withValues(alpha: 0.05),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-                ),
-                child: Center(
-                  child: Icon(
-                    Icons.checkroom_rounded,
-                    size: 40,
-                    color: forestInk.withValues(alpha: 0.3),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      outfit['name']?.toString() ?? 'Unnamed Outfit',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: forestInk,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _countItems(outfit).toString() + ' pieces',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: forestInk.withValues(alpha: 0.5),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  int _countItems(Map<String, dynamic> outfit) {
-    int count = 0;
-    final fields = ['accessoriesPath', 'topPath', 'bottomPath', 'shoesPath', 'bagPath'];
-    for (final field in fields) {
-      if (outfit[field] != null && outfit[field].toString().isNotEmpty) count++;
-    }
-    return count;
-  }
-}
-
-// ============ Category Items Page ============
-
-class CategoryItemsPage extends StatelessWidget {
-  final String category;
-  final List<Map<String, dynamic>> items;
-
-  const CategoryItemsPage({
-    super.key,
-    required this.category,
-    required this.items,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: linen,
-      appBar: AppBar(
-        title: Text(category, style: TextStyle(color: forestInk, fontWeight: FontWeight.w600)),
-        backgroundColor: linen,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        iconTheme: IconThemeData(color: forestInk),
-      ),
-      body: items.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.inbox_rounded, size: 64, color: softSage),
-                  const SizedBox(height: 16),
-                  Text(
-                    'No $category yet',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: forestInk),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Add your first item to get started',
-                    style: TextStyle(color: forestInk.withValues(alpha: 0.5)),
-                  ),
-                ],
-              ),
-            )
-          : GridView.builder(
-              padding: const EdgeInsets.all(20),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                childAspectRatio: 0.75,
-              ),
-              itemCount: items.length,
-              itemBuilder: (context, index) {
-                final item = items[index];
-                return _ItemGridCard(item: item);
-              },
+            color: color.withValues(alpha: selected ? 0.18 : 0.06),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: color.withValues(alpha: selected ? 1 : 0.2),
+              width: selected ? 2 : 1,
             ),
+          ),
+          child: Column(
+            children: [
+              Icon(icon, color: color, size: 26),
+              const SizedBox(height: 6),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  category,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: forestInk,
+                  ),
+                ),
+              ),
+              Text(
+                '$itemCount',
+                style: TextStyle(fontSize: 11, color: forestInk.withValues(alpha: 0.5)),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
+
+// ============ Item Card ============
 
 class _ItemGridCard extends StatelessWidget {
   final Map<String, dynamic> item;
+  final VoidCallback onTap;
 
-  const _ItemGridCard({required this.item});
+  const _ItemGridCard({required this.item, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
+    final hasImage = item['imagePath'] != null && item['imagePath'].toString().isNotEmpty;
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => ItemDetailPage(item: item)),
-        ),
+        onTap: onTap,
         borderRadius: BorderRadius.circular(18),
         child: Container(
           decoration: BoxDecoration(
@@ -847,12 +667,12 @@ class _ItemGridCard extends StatelessWidget {
                     color: forestInk.withValues(alpha: 0.04),
                     borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
                   ),
-                  child: item['imagePath'] != null && item['imagePath'].toString().isNotEmpty
+                  child: hasImage && !kIsWeb
                       ? ClipRRect(
                           borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
                           child: Image.file(
                             File(item['imagePath']),
-                            fit: BoxFit.cover,
+                            fit: BoxFit.contain,
                             width: double.infinity,
                             errorBuilder: (_, __, ___) => Icon(
                               Icons.image_rounded,
@@ -867,7 +687,7 @@ class _ItemGridCard extends StatelessWidget {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(8),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -883,7 +703,7 @@ class _ItemGridCard extends StatelessWidget {
                     ),
                     if (item['brand'] != null && item['brand'].toString().isNotEmpty)
                       Text(
-                        item['brand'],
+                        item['brand'].toString(),
                         style: TextStyle(
                           fontSize: 11,
                           color: forestInk.withValues(alpha: 0.5),
@@ -976,5 +796,147 @@ class _SheetActionTile extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+// Outfit details
+class OutfitDetailPage extends StatelessWidget {
+  final Map<String, dynamic> outfit;
+  final bool isWeb;
+
+  const OutfitDetailPage({
+    super.key,
+    required this.outfit,
+    required this.isWeb,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF4EAE0),
+      body: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            expandedHeight: 200,
+            pinned: true,
+            backgroundColor: const Color(0xFF4F2D20),
+            foregroundColor: Colors.white,
+            elevation: 0,
+            flexibleSpace: FlexibleSpaceBar(
+              title: Text(
+                outfit['name'] ?? 'Outfit',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              centerTitle: true,
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Container(
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.only(
+                  topLeft: Radius.circular(24),
+                  topRight: Radius.circular(24),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildInfoSection(context),
+                    const SizedBox(height: 32),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      floatingActionButton: !isWeb
+          ? FloatingActionButton(
+              backgroundColor: const Color(0xFF6E5A3F),
+              foregroundColor: Colors.white,
+              onPressed: () => _navigateToEdit(context),
+              child: const Icon(Icons.edit),
+            )
+          : null,
+    );
+  }
+
+  Widget _buildInfoSection(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        _buildImageRow('Accessories', outfit['accessoriesPath']),
+        const SizedBox(height: 16),
+        _buildImageRow('Top', outfit['topPath']),
+        const SizedBox(height: 16),
+        _buildImageRow('Bottom', outfit['bottomPath']),
+        const SizedBox(height: 16),
+        _buildImageRow('Shoes', outfit['shoesPath']),
+        const SizedBox(height: 16),
+        _buildImageRow('Bag', outfit['bagPath']),
+      ],
+    );
+  }
+
+  Widget _buildImageRow(String label, String? imagePath) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: Colors.grey[800],
+          ),
+        ),
+        const SizedBox(height: 8),
+        imagePath != null && imagePath.isNotEmpty
+            ? SizedBox(
+                height: 100,
+                child: Image.file(
+                  File(imagePath),
+                  fit: BoxFit.cover,
+                ),
+              )
+            : Container(
+                height: 100,
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: Colors.grey[200],
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Center(
+                  child: Icon(
+                    Icons.image_not_supported,
+                    size: 40,
+                    color: Colors.grey,
+                  ),
+                ),
+              ),
+      ],
+    );
+  }
+
+  void _navigateToEdit(BuildContext context) async {
+    final result = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CreateOutfitPage(),
+      ),
+    );
+    if (result == true) {
+      if (context.mounted) {
+        Navigator.pop(context, true);
+      }
+    }
   }
 }

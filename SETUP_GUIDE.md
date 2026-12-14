@@ -142,3 +142,22 @@ When users add clothing items:
 - GitHub Releases: https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository
 - Firebase Storage: https://firebase.google.com/docs/storage
 - Flutter url_launcher: https://pub.dev/packages/url_launcher
+
+## 5. Secure AI Chat Setup
+
+AI chat calls Groq through an authenticated Firebase callable function. The
+Groq API key must only be stored in Firebase Secret Manager; do not put it in
+`env.json`, Flutter assets, `--dart-define`, or the app source.
+
+1. Revoke any Groq key that was shared or included in an app build, then create
+   a replacement key in the Groq dashboard.
+2. Make sure Firebase Functions and Secret Manager are enabled for the Firebase
+   project, and that the project uses the Blaze billing plan.
+3. From the project root, run `firebase functions:secrets:set GROQ_API_KEY`.
+   Enter the replacement key only in the CLI prompt.
+4. Deploy the chat function with
+   `firebase deploy --only functions:chatWithWardrobeAI`.
+5. Run `flutter pub get` and rebuild the app.
+
+The function accepts requests only from authenticated Firebase users. The
+provider key is never sent to or stored in the Flutter app.

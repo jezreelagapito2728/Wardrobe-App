@@ -3,13 +3,9 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'firebase_options.dart';
-import 'screens/onboarding_page.dart';
-import 'screens/landing_page.dart';
-import 'screens/login_page.dart';
-import 'screens/register_page.dart';
+import 'screens/auth_pages.dart';
 import 'screens/home_page.dart';
-import 'screens/settings_page.dart';
-import 'screens/edit_profile_page.dart';
+import 'screens/account_pages.dart';
 import 'package:flutter/services.dart';
 import 'utils/constants.dart';
 

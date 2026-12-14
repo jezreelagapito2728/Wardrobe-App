@@ -19,7 +19,7 @@ class DBHelper {
 
     return await openDatabase(
       path,
-      version: 7, // ✅ bumped to 7 to handle bagPath addition
+      version: 9, // Adds item seasons to the local database.
       onCreate: _onCreate,
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -72,6 +72,15 @@ class DBHelper {
           await db.execute('ALTER TABLE new_outfits RENAME TO outfits');
         }
 
+        // ✅ Plans table (saved only on this device)
+        if (oldVersion < 8) {
+          await _createPlansTable(db);
+        }
+
+        if (oldVersion < 9) {
+          await db.execute('ALTER TABLE items ADD COLUMN season TEXT');
+        }
+
         // ✅ Only add bagPath if upgrading from version 6 that didn't have it
         if (oldVersion == 6) {
           try {
@@ -108,6 +117,7 @@ class DBHelper {
         price TEXT,
         tags TEXT,
         colors TEXT,
+        season TEXT,
         private INTEGER,
         datePurchased TEXT
       )
@@ -126,8 +136,22 @@ class DBHelper {
       )
     ''');
 
+    await _createPlansTable(db);
+
     // Seed sample data for new users
     await _seedSampleData(db);
+  }
+
+  Future<void> _createPlansTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        date TEXT,
+        outfitId INTEGER,
+        outfitName TEXT,
+        note TEXT
+      )
+    ''');
   }
 
   /// Seeds the database with sample items and outfits for demonstration
@@ -372,6 +396,22 @@ class DBHelper {
   Future<int> deleteOutfit(int id) async {
     final db = await database;
     return await db.delete('outfits', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // 📅 PLAN METHODS (local only)
+  Future<int> addPlan(Map<String, dynamic> plan) async {
+    final db = await database;
+    return await db.insert('plans', plan);
+  }
+
+  Future<List<Map<String, dynamic>>> getPlans() async {
+    final db = await database;
+    return await db.query('plans', orderBy: 'date ASC, id ASC');
+  }
+
+  Future<int> deletePlan(int id) async {
+    final db = await database;
+    return await db.delete('plans', where: 'id = ?', whereArgs: [id]);
   }
 
   // 📊 COUNTS

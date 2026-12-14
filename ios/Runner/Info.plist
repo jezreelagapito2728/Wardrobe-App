@@ -12,6 +12,12 @@
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Used to show the weather where you are.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Used to save wardrobe photos to your album.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Used to pick and save wardrobe photos.</string>
 	<key>CFBundleName</key>
 	<string>closet_mate</string>
 	<key>CFBundlePackageType</key>
