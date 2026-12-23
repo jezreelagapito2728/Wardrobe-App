@@ -1,11 +1,11 @@
 {
-    "name": "closet_mate",
-    "short_name": "closet_mate",
+    "name": "Porma",
+    "short_name": "Porma",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#FFD1DC",
+    "theme_color": "#103F35",
+    "description": "Your AI stylist, right in your closet.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

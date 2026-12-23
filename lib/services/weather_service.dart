@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/constants.dart';
 
 enum LocationSource { gps, ip, manual }
 
@@ -48,27 +49,27 @@ class AddressInfo {
 
   /// Keeps our values, fills the blanks from [o].
   AddressInfo merge(AddressInfo o) => AddressInfo(
-        buildingUnit: _pick(buildingUnit, o.buildingUnit),
-        street: _pick(street, o.street),
-        barangay: _pick(barangay, o.barangay),
-        neighborhood: _pick(neighborhood, o.neighborhood),
-        city: _pick(city, o.city),
-        province: _pick(province, o.province),
-        postalCode: _pick(postalCode, o.postalCode),
-        country: _pick(country, o.country),
-      );
+    buildingUnit: _pick(buildingUnit, o.buildingUnit),
+    street: _pick(street, o.street),
+    barangay: _pick(barangay, o.barangay),
+    neighborhood: _pick(neighborhood, o.neighborhood),
+    city: _pick(city, o.city),
+    province: _pick(province, o.province),
+    postalCode: _pick(postalCode, o.postalCode),
+    country: _pick(country, o.country),
+  );
 
   /// Like [merge] but only for area fields (not building / street).
   AddressInfo fillAreaFrom(AddressInfo o) => AddressInfo(
-        buildingUnit: buildingUnit,
-        street: street,
-        barangay: _pick(barangay, o.barangay),
-        neighborhood: _pick(neighborhood, o.neighborhood),
-        city: _pick(city, o.city),
-        province: _pick(province, o.province),
-        postalCode: _pick(postalCode, o.postalCode),
-        country: _pick(country, o.country),
-      );
+    buildingUnit: buildingUnit,
+    street: street,
+    barangay: _pick(barangay, o.barangay),
+    neighborhood: _pick(neighborhood, o.neighborhood),
+    city: _pick(city, o.city),
+    province: _pick(province, o.province),
+    postalCode: _pick(postalCode, o.postalCode),
+    country: _pick(country, o.country),
+  );
 
   /// Drops the district if it is just a repeat of the barangay.
   AddressInfo deduped() {
@@ -88,26 +89,26 @@ class AddressInfo {
   }
 
   String get formatted => [
-        buildingUnit,
-        street,
-        barangay,
-        neighborhood,
-        city,
-        province,
-        postalCode,
-        country,
-      ].where((e) => e.isNotEmpty).join(', ');
+    buildingUnit,
+    street,
+    barangay,
+    neighborhood,
+    city,
+    province,
+    postalCode,
+    country,
+  ].where((e) => e.isNotEmpty).join(', ');
 
   Map<String, dynamic> toJson() => {
-        'buildingUnit': buildingUnit,
-        'street': street,
-        'barangay': barangay,
-        'neighborhood': neighborhood,
-        'city': city,
-        'province': province,
-        'postalCode': postalCode,
-        'country': country,
-      };
+    'buildingUnit': buildingUnit,
+    'street': street,
+    'barangay': barangay,
+    'neighborhood': neighborhood,
+    'city': city,
+    'province': province,
+    'postalCode': postalCode,
+    'country': country,
+  };
 
   factory AddressInfo.fromJson(Map<String, dynamic> j) {
     String s(String k) => (j[k] ?? '').toString();
@@ -218,9 +219,53 @@ class WeatherService {
   static const _timeout = Duration(seconds: 15);
   static const _manualKey = 'weather_manual_location';
 
-  static Future<WeatherData> fetchCurrentWeather() async {
-    final loc = await _resolveLocation();
-    return _fetchWeather(loc);
+  static Future<WeatherData> fetchCurrentWeather({
+    bool requestLocationPermission = true,
+  }) async {
+    final loc = await _resolveLocation(
+      requestLocationPermission: requestLocationPermission,
+    );
+    final data = await _fetchWeather(loc);
+    appWeatherAppearance.value = WeatherAppearance(
+      code: data.weatherCode,
+      isDay: data.isDay,
+    );
+    unawaited(_saveWeatherAppearance(data));
+    return data;
+  }
+
+  static Future<void> refreshThemeAppearance() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastFetch = prefs.getInt('weather_theme_fetched_at');
+      if (lastFetch != null &&
+          DateTime.now().difference(
+                DateTime.fromMillisecondsSinceEpoch(lastFetch),
+              ) <
+              const Duration(hours: 1)) {
+        return;
+      }
+
+      await fetchCurrentWeather(requestLocationPermission: false);
+    } catch (error, stackTrace) {
+      debugPrint('Could not refresh the weather-based app colors: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+
+  static Future<void> _saveWeatherAppearance(WeatherData data) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('weather_theme_code', data.weatherCode);
+      await prefs.setBool('weather_theme_is_day', data.isDay);
+      await prefs.setInt(
+        'weather_theme_fetched_at',
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Could not save the weather-based app colors: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -237,7 +282,9 @@ class WeatherService {
       'limit': '8',
       'accept-language': 'en',
     });
-    final res = await http.get(uri, headers: _nominatimHeaders).timeout(_timeout);
+    final res = await http
+        .get(uri, headers: _nominatimHeaders)
+        .timeout(_timeout);
     if (res.statusCode != 200) {
       throw Exception('Search failed (${res.statusCode}). Try again.');
     }
@@ -249,12 +296,14 @@ class WeatherService {
       final lat = double.tryParse((m['lat'] ?? '').toString());
       final lon = double.tryParse((m['lon'] ?? '').toString());
       if (lat == null || lon == null) continue;
-      out.add(PlaceResult(
-        displayName: (m['display_name'] ?? '').toString(),
-        latitude: lat,
-        longitude: lon,
-        address: _fromNominatimJson(m).deduped(),
-      ));
+      out.add(
+        PlaceResult(
+          displayName: (m['display_name'] ?? '').toString(),
+          latitude: lat,
+          longitude: lon,
+          address: _fromNominatimJson(m).deduped(),
+        ),
+      );
     }
     return out;
   }
@@ -290,8 +339,9 @@ class WeatherService {
       final raw = prefs.getString(_manualKey);
       if (raw == null) return null;
       final j = jsonDecode(raw) as Map<String, dynamic>;
-      final address =
-          AddressInfo.fromJson((j['address'] as Map).cast<String, dynamic>());
+      final address = AddressInfo.fromJson(
+        (j['address'] as Map).cast<String, dynamic>(),
+      );
       final lat = (j['lat'] as num).toDouble();
       final lon = (j['lon'] as num).toDouble();
       final nd = _nameAndDetail(address);
@@ -311,13 +361,17 @@ class WeatherService {
   // ---------------------------------------------------------------------------
   // Location resolution
   // ---------------------------------------------------------------------------
-  static Future<_GeoLocation> _resolveLocation() async {
+  static Future<_GeoLocation> _resolveLocation({
+    required bool requestLocationPermission,
+  }) async {
     final manual = await _loadManual();
     if (manual != null) return manual;
 
     String? note;
     try {
-      final pos = await _gpsPosition();
+      final pos = await _gpsPosition(
+        requestLocationPermission: requestLocationPermission,
+      );
 
       var address = const AddressInfo();
       try {
@@ -330,9 +384,10 @@ class WeatherService {
         longitude: pos.longitude,
         address: address,
         name: address.isEmpty ? 'Your location' : nd.$1,
-        detail: address.isEmpty
-            ? '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}'
-            : nd.$2,
+        detail:
+            address.isEmpty
+                ? '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}'
+                : nd.$2,
         source: LocationSource.gps,
       );
     } catch (e) {
@@ -342,14 +397,16 @@ class WeatherService {
     return _ipLocation(note);
   }
 
-  static Future<Position> _gpsPosition() async {
+  static Future<Position> _gpsPosition({
+    required bool requestLocationPermission,
+  }) async {
     final enabled = await Geolocator.isLocationServiceEnabled();
     if (!enabled) {
       throw Exception('Location services are turned off on this device.');
     }
 
     var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
+    if (permission == LocationPermission.denied && requestLocationPermission) {
       permission = await Geolocator.requestPermission();
     }
     if (permission == LocationPermission.denied) {
@@ -357,7 +414,8 @@ class WeatherService {
     }
     if (permission == LocationPermission.deniedForever) {
       throw Exception(
-          'Location permission is permanently denied. Enable it in system settings.');
+        'Location permission is permanently denied. Enable it in system settings.',
+      );
     }
 
     return Geolocator.getCurrentPosition(
@@ -379,9 +437,10 @@ class WeatherService {
   }
 
   static (String, String) _nameAndDetail(AddressInfo a) {
-    final name = a.barangay.isNotEmpty
-        ? a.barangay
-        : a.neighborhood.isNotEmpty
+    final name =
+        a.barangay.isNotEmpty
+            ? a.barangay
+            : a.neighborhood.isNotEmpty
             ? a.neighborhood
             : (a.city.isNotEmpty ? a.city : 'Your location');
 
@@ -398,9 +457,9 @@ class WeatherService {
   // Reverse geocoding (coordinates -> address, incl. barangay)
   // ---------------------------------------------------------------------------
   static Map<String, String> get _nominatimHeaders => {
-        // Nominatim requires an identifying User-Agent (browsers set their own).
-        if (!kIsWeb) 'User-Agent': 'ClosetMate/1.0 (Flutter wardrobe app)',
-      };
+    // Nominatim requires an identifying User-Agent (browsers set their own).
+    if (!kIsWeb) 'User-Agent': 'Porma/1.0 (Flutter wardrobe app)',
+  };
 
   static Future<AddressInfo> _reverseGeocode(double lat, double lon) async {
     final fDetail = _nominatimReverse(lat, lon, 18);
@@ -408,9 +467,10 @@ class WeatherService {
     final detailJson = await fDetail;
     final bdc = await fBdc;
 
-    var addr = detailJson != null
-        ? _fromNominatimJson(detailJson)
-        : const AddressInfo();
+    var addr =
+        detailJson != null
+            ? _fromNominatimJson(detailJson)
+            : const AddressInfo();
     addr = addr.merge(bdc);
 
     final isPh = addr.country.toLowerCase() == 'philippines';
@@ -432,7 +492,10 @@ class WeatherService {
   }
 
   static Future<Map<String, dynamic>?> _nominatimReverse(
-      double lat, double lon, int zoom) async {
+    double lat,
+    double lon,
+    int zoom,
+  ) async {
     try {
       final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
         'format': 'jsonv2',
@@ -442,8 +505,9 @@ class WeatherService {
         'addressdetails': '1',
         'accept-language': 'en',
       });
-      final res =
-          await http.get(uri, headers: _nominatimHeaders).timeout(_timeout);
+      final res = await http
+          .get(uri, headers: _nominatimHeaders)
+          .timeout(_timeout);
       if (res.statusCode != 200) return null;
       final j = jsonDecode(res.body) as Map<String, dynamic>;
       if (j.containsKey('error')) return null;
@@ -467,7 +531,10 @@ class WeatherService {
       (a[k] ?? '').toString().trim();
 
   static String _firstExcept(
-      Map<String, dynamic> a, List<String> keys, String exclude) {
+    Map<String, dynamic> a,
+    List<String> keys,
+    String exclude,
+  ) {
     for (final k in keys) {
       final v = _s(a, k);
       if (v.isNotEmpty && v != exclude) return v;
@@ -496,7 +563,13 @@ class WeatherService {
       if (barangay.isEmpty) {
         final type = (j['addresstype'] ?? j['type'] ?? '').toString();
         final name = (j['name'] ?? '').toString().trim();
-        const areaTypes = {'suburb', 'village', 'quarter', 'neighbourhood', 'hamlet'};
+        const areaTypes = {
+          'suburb',
+          'village',
+          'quarter',
+          'neighbourhood',
+          'hamlet',
+        };
         if (name.isNotEmpty && areaTypes.contains(type)) barangay = name;
       }
     }
@@ -514,8 +587,13 @@ class WeatherService {
 
     return AddressInfo(
       buildingUnit: [house, building].where((e) => e.isNotEmpty).join(' '),
-      street: _firstExcept(
-          a, ['road', 'pedestrian', 'footway', 'path', 'residential'], ''),
+      street: _firstExcept(a, [
+        'road',
+        'pedestrian',
+        'footway',
+        'path',
+        'residential',
+      ], ''),
       barangay: barangay,
       neighborhood: _firstExcept(a, [
         'city_district',
@@ -525,9 +603,19 @@ class WeatherService {
         'neighbourhood',
         'suburb',
       ], barangay),
-      city: _firstExcept(
-          a, ['city', 'town', 'municipality', 'village', 'county'], barangay),
-      province: _firstExcept(a, ['state', 'province', 'region', 'state_district'], ''),
+      city: _firstExcept(a, [
+        'city',
+        'town',
+        'municipality',
+        'village',
+        'county',
+      ], barangay),
+      province: _firstExcept(a, [
+        'state',
+        'province',
+        'region',
+        'state_district',
+      ], ''),
       postalCode: _s(a, 'postcode'),
       country: _s(a, 'country'),
     );
@@ -535,7 +623,13 @@ class WeatherService {
 
   static String _looseBarangay(Map<String, dynamic> j) {
     final a = (j['address'] as Map?)?.cast<String, dynamic>() ?? {};
-    for (final k in ['suburb', 'village', 'quarter', 'neighbourhood', 'hamlet']) {
+    for (final k in [
+      'suburb',
+      'village',
+      'quarter',
+      'neighbourhood',
+      'hamlet',
+    ]) {
       final v = _s(a, k);
       if (v.isNotEmpty) return v;
     }
@@ -546,12 +640,12 @@ class WeatherService {
   /// Philippines, the admin-level-10 boundary which is the barangay.
   static Future<AddressInfo> _bigDataCloud(double lat, double lon) async {
     try {
-      final uri = Uri.https(
-          'api.bigdatacloud.net', '/data/reverse-geocode-client', {
-        'latitude': lat.toString(),
-        'longitude': lon.toString(),
-        'localityLanguage': 'en',
-      });
+      final uri =
+          Uri.https('api.bigdatacloud.net', '/data/reverse-geocode-client', {
+            'latitude': lat.toString(),
+            'longitude': lon.toString(),
+            'localityLanguage': 'en',
+          });
       final res = await http.get(uri).timeout(_timeout);
       if (res.statusCode != 200) return const AddressInfo();
 
@@ -589,8 +683,9 @@ class WeatherService {
   // ---------------------------------------------------------------------------
   static Future<_GeoLocation> _ipLocation(String? note) async {
     try {
-      final res =
-          await http.get(Uri.parse('https://ipwho.is/')).timeout(_timeout);
+      final res = await http
+          .get(Uri.parse('https://ipwho.is/'))
+          .timeout(_timeout);
       if (res.statusCode == 200) {
         final j = jsonDecode(res.body) as Map<String, dynamic>;
         if (j['success'] == true) {

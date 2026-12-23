@@ -1,5 +1,5 @@
 name: closet_mate
-description: "A new Flutter project."
+description: "Your AI stylist, right in your closet."
 publish_to: 'none'
 
 version: 1.0.0+1
@@ -11,9 +11,6 @@ dependencies:
   flutter:
     sdk: flutter
   material_design_icons_flutter: ^7.0.7296
-  firebase_core: ^3.13.1
-  firebase_auth: ^5.5.3
-  cloud_firestore: ^5.6.6
   sqflite: ^2.4.2
   path_provider: ^2.1.6
   image_picker: ^1.1.2
@@ -30,11 +27,12 @@ dependencies:
   visibility_detector: ^0.4.0+2   # refreshes weather when the screen is shown
   cupertino_icons: ^1.0.8
   permission_handler: ^11.3.0
-  google_sign_in: ^6.2.1
-  smooth_page_indicator: ^1.2.0
   gal: ^3.0.1
-  google_mlkit_image_labeling: 0.14.1
-  cloud_functions: ^5.6.2
+  google_mlkit_image_labeling: 0.14.2
+  sqflite_common_ffi: ^2.4.8
+  sqflite_common_ffi_web: ^1.2.2
+  flutter_dotenv: ^6.0.2
+  file_picker: 13.6.3
 
 dev_dependencies:
   flutter_test:
@@ -45,14 +43,20 @@ dev_dependencies:
 flutter_launcher_icons:
   android: true
   ios: true
-  image_path: "assets/AIWardrobe.png"
-  adaptive_icon_foreground: "assets/AIWardrobe.png"
-  adaptive_icon_background: "#FFFFFF"
+  image_path: "assets/porma_icon.png"
+  adaptive_icon_foreground: "assets/porma_icon.png"
+  adaptive_icon_background: "#FFD1DC"
   remove_alpha_ios: true
   ios_content_mode: scaleAspectFill
+  web:
+    generate: true
+    image_path: "assets/porma_icon.png"
+    background_color: "#FFD1DC"
+    theme_color: "#103F35"
 
 flutter:
   uses-material-design: true
 
   assets:
     - assets/
+    - .env

@@ -1,25 +1,48 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
+import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart' as ffi_web;
 import 'package:path/path.dart';
 
 class DBHelper {
   static final DBHelper instance = DBHelper._internal();
   static Database? _db;
+  static Future<Database>? _openingDb;
 
   DBHelper._internal();
 
   Future<Database> get database async {
     if (_db != null) return _db!;
-    _db = await _initDB();
-    return _db!;
+    final pendingOpen = _openingDb;
+    if (pendingOpen != null) return pendingOpen;
+
+    final opening = _initDB();
+    _openingDb = opening;
+    try {
+      _db = await opening;
+      return _db!;
+    } catch (_) {
+      _openingDb = null;
+      rethrow;
+    }
   }
 
   Future<Database> _initDB() async {
+    if (kIsWeb) {
+      databaseFactory = ffi_web.databaseFactoryFfiWeb;
+    } else if (Platform.isWindows || Platform.isLinux) {
+      ffi.sqfliteFfiInit();
+      databaseFactory = ffi.databaseFactoryFfi;
+    }
+
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, 'closetmate.db');
 
     return await openDatabase(
       path,
-      version: 9, // Adds item seasons to the local database.
+      version: 10, // Removes the demo wardrobe items from earlier versions.
       onCreate: _onCreate,
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -81,6 +104,10 @@ class DBHelper {
           await db.execute('ALTER TABLE items ADD COLUMN season TEXT');
         }
 
+        if (oldVersion < 10) {
+          await _removeDemoItems(db);
+        }
+
         // ✅ Only add bagPath if upgrading from version 6 that didn't have it
         if (oldVersion == 6) {
           try {
@@ -94,18 +121,6 @@ class DBHelper {
   }
 
   Future _onCreate(Database db, int version) async {
-    await db.execute('''
-      CREATE TABLE users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        fullName TEXT,
-        username TEXT UNIQUE,
-        email TEXT UNIQUE,
-        password TEXT,
-        gender TEXT,
-        birthday TEXT
-      )
-    ''');
-
     await db.execute('''
       CREATE TABLE items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,9 +152,6 @@ class DBHelper {
     ''');
 
     await _createPlansTable(db);
-
-    // Seed sample data for new users
-    await _seedSampleData(db);
   }
 
   Future<void> _createPlansTable(Database db) async {
@@ -154,169 +166,57 @@ class DBHelper {
     ''');
   }
 
-  /// Seeds the database with sample items and outfits for demonstration
-  Future<void> _seedSampleData(Database db) async {
-    // Sample items - using placeholder image paths
-    final sampleItems = [
-      {
-        'imagePath': '',
-        'category': 'T-shirt',
-        'mainCategory': 'Tops',
-        'brand': 'White Cotton Tee',
-        'size': 'M',
-        'price': '29.99',
-        'tags': 'casual,everyday',
-        'colors': 'white',
-        'private': 0,
-        'datePurchased': '2024-01-15',
-      },
-      {
-        'imagePath': '',
-        'category': 'Hoodie',
-        'mainCategory': 'Tops',
-        'brand': 'Black Oversized Hoodie',
-        'size': 'L',
-        'price': '59.99',
-        'tags': 'comfort,winter',
-        'colors': 'black',
-        'private': 0,
-        'datePurchased': '2023-11-20',
-      },
-      {
-        'imagePath': '',
-        'category': 'Jeans',
-        'mainCategory': 'Bottoms',
-        'brand': 'Blue Straight Jeans',
-        'size': '32',
-        'price': '79.99',
-        'tags': 'denim,classic',
-        'colors': 'blue',
-        'private': 0,
-        'datePurchased': '2024-02-10',
-      },
-      {
-        'imagePath': '',
-        'category': 'Trouser',
-        'mainCategory': 'Bottoms',
-        'brand': 'Beige Chino Pants',
-        'size': '32',
-        'price': '49.99',
-        'tags': 'formal,work',
-        'colors': 'beige',
-        'private': 0,
-        'datePurchased': '2024-03-05',
-      },
-      {
-        'imagePath': '',
-        'category': 'Sport Shoes',
-        'mainCategory': 'Footwear',
-        'brand': 'White Sneakers',
-        'size': '42',
-        'price': '129.99',
-        'tags': 'running,casual',
-        'colors': 'white',
-        'private': 0,
-        'datePurchased': '2024-01-20',
-      },
-      {
-        'imagePath': '',
-        'category': 'Boots',
-        'mainCategory': 'Footwear',
-        'brand': 'Brown Leather Boots',
-        'size': '42',
-        'price': '189.99',
-        'tags': 'winter,formal',
-        'colors': 'brown',
-        'private': 0,
-        'datePurchased': '2023-12-01',
-      },
-      {
-        'imagePath': '',
-        'category': 'Scarves',
-        'mainCategory': 'Accessories',
-        'brand': 'Patterned Silk Scarf',
-        'size': 'One Size',
-        'price': '39.99',
-        'tags': 'accessory,formal',
-        'colors': 'multi',
-        'private': 0,
-        'datePurchased': '2024-02-14',
-      },
-      {
-        'imagePath': '',
-        'category': 'Ties',
-        'mainCategory': 'Accessories',
-        'brand': 'Navy Blue Tie',
-        'size': 'One Size',
-        'price': '24.99',
-        'tags': 'formal,business',
-        'colors': 'navy',
-        'private': 0,
-        'datePurchased': '2024-01-10',
-      },
-      {
-        'imagePath': '',
-        'category': 'Jackets',
-        'mainCategory': 'Outerwear',
-        'brand': 'Denim Jacket',
-        'size': 'M',
-        'price': '89.99',
-        'tags': 'casual,spring',
-        'colors': 'blue',
-        'private': 0,
-        'datePurchased': '2024-03-15',
-      },
+  Future<void> _removeDemoItems(Database db) async {
+    const demoItems = [
+      ['White Cotton Tee', 'T-shirt', 'Tops', 'casual,everyday', '2024-01-15'],
+      [
+        'Black Oversized Hoodie',
+        'Hoodie',
+        'Tops',
+        'comfort,winter',
+        '2023-11-20',
+      ],
+      [
+        'Blue Straight Jeans',
+        'Jeans',
+        'Bottoms',
+        'denim,classic',
+        '2024-02-10',
+      ],
+      ['Beige Chino Pants', 'Trouser', 'Bottoms', 'formal,work', '2024-03-05'],
+      [
+        'White Sneakers',
+        'Sport Shoes',
+        'Footwear',
+        'running,casual',
+        '2024-01-20',
+      ],
+      [
+        'Brown Leather Boots',
+        'Boots',
+        'Footwear',
+        'winter,formal',
+        '2023-12-01',
+      ],
+      [
+        'Patterned Silk Scarf',
+        'Scarves',
+        'Accessories',
+        'accessory,formal',
+        '2024-02-14',
+      ],
+      ['Navy Blue Tie', 'Ties', 'Accessories', 'formal,business', '2024-01-10'],
+      ['Denim Jacket', 'Jackets', 'Outerwear', 'casual,spring', '2024-03-15'],
     ];
 
-    for (final item in sampleItems) {
-      await db.insert('items', item);
-    }
-
-    // Sample outfits
-    final sampleOutfits = [
-      {
-        'name': 'Casual Weekend',
-        'accessoriesPath': '',
-        'topPath': '',
-        'bottomPath': '',
-        'shoesPath': '',
-        'bagPath': '',
-      },
-      {
-        'name': 'Office Ready',
-        'accessoriesPath': '',
-        'topPath': '',
-        'bottomPath': '',
-        'shoesPath': '',
-        'bagPath': '',
-      },
-      {
-        'name': 'Evening Out',
-        'accessoriesPath': '',
-        'topPath': '',
-        'bottomPath': '',
-        'shoesPath': '',
-        'bagPath': '',
-      },
-    ];
-
-    for (final outfit in sampleOutfits) {
-      await db.insert('outfits', outfit);
-    }
-
-    print('✅ Sample data seeded successfully');
-  }
-
-  /// Public method to seed sample data if database is empty
-  Future<void> seedSampleDataIfEmpty() async {
-    final db = await database;
-    final itemCount = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM items'),
-        ) ??
-        0;
-
-    if (itemCount == 0) {
-      await _seedSampleData(db);
+    for (final item in demoItems) {
+      await db.delete(
+        'items',
+        where:
+            'brand = ? AND category = ? AND mainCategory = ? AND tags = ? '
+            'AND datePurchased = ? AND imagePath = ?',
+        whereArgs: [...item, ''],
+      );
     }
   }
 

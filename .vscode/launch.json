@@ -23,10 +23,9 @@
             "flutterMode": "release"
         },
         {
-            "name": "Flutter (Groq)",
+            "name": "Wardrobe App (Groq AI)",
             "request": "launch",
-            "type": "dart",
-            "args": ["--dart-define-from-file=env.json"]
+            "type": "dart"
         }
     ]
 }

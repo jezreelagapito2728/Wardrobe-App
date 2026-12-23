@@ -55,10 +55,58 @@ class ItemImageAnalyzer {
         category: 'Dress',
       );
     }
+    if (value.contains('bikini')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Swimwear',
+        category: 'Bikini',
+      );
+    }
+    if (value.contains('swim') || value.contains('bathing suit')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Swimwear',
+        category: 'Swimsuit',
+      );
+    }
+    if (value.contains('cap')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Accessories',
+        category: 'Caps',
+      );
+    }
+    if (value.contains('hat')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Accessories',
+        category: 'Hats',
+      );
+    }
+    if (value.contains('necklace')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Accessories',
+        category: 'Necklaces',
+      );
+    }
     if (value.contains('boot')) {
       return const ItemCategorySuggestion(
         mainCategory: 'Footwear',
         category: 'Boots',
+      );
+    }
+    if (value.contains('sandal')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Footwear',
+        category: 'Sandals',
+      );
+    }
+    if (value.contains('heel')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Footwear',
+        category: 'Heels',
+      );
+    }
+    if (value.contains('loafer')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Footwear',
+        category: 'Loafers',
       );
     }
     if (value.contains('shoe') ||
@@ -115,18 +163,52 @@ class ItemImageAnalyzer {
         category: 'Trouser',
       );
     }
+    if (value.contains('raincoat') || value.contains('rain jacket')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Outerwear',
+        category: 'Rainwear',
+      );
+    }
     if (value.contains('coat')) {
       return const ItemCategorySuggestion(
         mainCategory: 'Outerwear',
         category: 'Coats',
       );
     }
-    if (value.contains('jacket') ||
-        value.contains('blazer') ||
-        value.contains('outerwear')) {
+    if (value.contains('blazer')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Outerwear',
+        category: 'Blazers',
+      );
+    }
+    if (value.contains('vest')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Outerwear',
+        category: 'Vests',
+      );
+    }
+    if (value.contains('jacket') || value.contains('outerwear')) {
       return const ItemCategorySuggestion(
         mainCategory: 'Outerwear',
         category: 'Jackets',
+      );
+    }
+    if (value.contains('uniform')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Uniforms',
+        category: 'Work Uniform',
+      );
+    }
+    if (value.contains('sari')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Traditional Wear',
+        category: 'Sari',
+      );
+    }
+    if (value.contains('kimono')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Traditional Wear',
+        category: 'Kimono',
       );
     }
     if (value.contains('hoodie') ||
@@ -142,14 +224,23 @@ class ItemImageAnalyzer {
         value.contains('sportswear') ||
         value.contains('jersey')) {
       return const ItemCategorySuggestion(
-        mainCategory: 'Tops',
-        category: 'Activewear',
+        mainCategory: 'Activewear',
+        category: 'Sports Top',
       );
     }
-    if (value.contains('t-shirt') ||
-        value.contains('tee shirt') ||
-        value == 'shirt' ||
-        value.contains('blouse')) {
+    if (value.contains('blouse')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Tops',
+        category: 'Blouse',
+      );
+    }
+    if (value == 'shirt' || value.contains('dress shirt')) {
+      return const ItemCategorySuggestion(
+        mainCategory: 'Tops',
+        category: 'Shirt',
+      );
+    }
+    if (value.contains('t-shirt') || value.contains('tee shirt')) {
       return const ItemCategorySuggestion(
         mainCategory: 'Tops',
         category: 'T-shirt',

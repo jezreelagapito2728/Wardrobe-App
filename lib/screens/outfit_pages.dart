@@ -1,11 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../../utils/constants.dart';
 import '../../widgets/modern_app_bar.dart';
+import '../../widgets/app_drawer.dart';
 import '../services/local_db.dart';
 import '../services/storage_service.dart';
 import '../services/weather_service.dart';
@@ -33,6 +33,11 @@ class _BrowsePageState extends State<BrowsePage>
     'Accessories': Icons.watch_rounded,
     'Footwear': Icons.directions_walk_rounded,
     'Bag': Icons.shopping_bag_rounded,
+    'Swimwear': Icons.pool_rounded,
+    'Activewear': Icons.fitness_center_rounded,
+    'Traditional Wear': Icons.style_rounded,
+    'Uniforms': Icons.badge_outlined,
+    'Other': Icons.category_rounded,
   };
 
   static const List<_OutfitStyle> _outfitStyles = [
@@ -80,6 +85,9 @@ class _BrowsePageState extends State<BrowsePage>
   final Map<String, PageController> _pageControllers = {};
   final Map<String, int> _currentPages = {};
   bool _loading = true;
+  bool _isLoadingItems = false;
+  bool _hasLoadedItems = false;
+  String? _loadError;
   _ShuffleMode _shuffleMode = _ShuffleMode.random;
   int _shuffleVersion = 0;
 
@@ -96,6 +104,7 @@ class _BrowsePageState extends State<BrowsePage>
   @override
   void initState() {
     super.initState();
+    appDarkMode.addListener(_onThemeModeChanged);
     _animationController = AnimationController(
       duration: const Duration(milliseconds: 800),
       vsync: this,
@@ -118,12 +127,17 @@ class _BrowsePageState extends State<BrowsePage>
 
   @override
   void dispose() {
+    appDarkMode.removeListener(_onThemeModeChanged);
     wardrobeRefresh.removeListener(_loadItems);
     _animationController.dispose();
     for (final c in _pageControllers.values) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  void _onThemeModeChanged() {
+    if (mounted) setState(() {});
   }
 
   void _initControllers() {
@@ -134,57 +148,74 @@ class _BrowsePageState extends State<BrowsePage>
   }
 
   Future<void> _loadItems() async {
-    if (!mounted) return;
-    setState(() => _loading = true);
-    final items = await DBHelper.instance.getItems();
+    if (!mounted || _isLoadingItems) return;
+    _isLoadingItems = true;
+    if (!_hasLoadedItems) setState(() => _loading = true);
 
-    // Build categorized map with ALL possible categories
-    final Map<String, List<Map<String, dynamic>>> categorized = {
-      for (final cat in _allCategoryIcons.keys) cat: [],
-    };
-    final wardrobeItems =
-        items.where(StorageService.hasPhoto).toList()
-          ..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
+    try {
+      final items = await DBHelper.instance.getItems();
+      final Map<String, List<Map<String, dynamic>>> categorized = {};
+      final wardrobeItems = List<Map<String, dynamic>>.of(items)
+        ..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
 
-    for (final item in wardrobeItems) {
-      final mc = item['mainCategory'] as String?;
-      if (mc != null && categorized.containsKey(mc)) {
-        categorized[mc]!.add(item);
+      for (final item in wardrobeItems) {
+        final category = _browseSectionForItem(item);
+        categorized.putIfAbsent(category, () => []).add(item);
       }
+
+      final categoryOrder = _allCategoryIcons.keys.toList();
+      final activeCategories = categorized.keys.toList()
+        ..sort((a, b) {
+          int orderOf(String category) {
+            final item = categorized[category]!.first;
+            final mainCategory =
+                item['mainCategory']?.toString().trim() ?? category;
+            final index = categoryOrder.indexOf(mainCategory);
+            return index < 0 ? categoryOrder.length : index;
+          }
+
+          final order = orderOf(a).compareTo(orderOf(b));
+          return order != 0 ? order : a.toLowerCase().compareTo(b.toLowerCase());
+        });
+
+      if (!mounted) return;
+      setState(() {
+        allItemsByCategory = categorized;
+        _displayedByCategory = {
+          for (final e in categorized.entries) e.key: List.of(e.value),
+        };
+        _activeCategories = activeCategories;
+        _hasLoadedItems = true;
+        _loadError = null;
+        _loading = false;
+      });
+
+      for (final cat in activeCategories) {
+        if (!_pageControllers.containsKey(cat)) {
+          _pageControllers[cat] = PageController(viewportFraction: 0.85);
+          _currentPages[cat] = 0;
+        }
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Could not load Browse wardrobe items: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted) {
+        setState(() => _loadError = 'Your items could not be loaded.');
+      }
+    } finally {
+      _isLoadingItems = false;
+      if (mounted && _loading) setState(() => _loading = false);
+    }
+  }
+
+  String _browseSectionForItem(Map<String, dynamic> item) {
+    final subcategory = item['category']?.toString().trim() ?? '';
+    if (subcategory.isNotEmpty && subcategory.toLowerCase() != 'other') {
+      return subcategory;
     }
 
-    // Only keep categories that have items
-    final activeCategories =
-        categorized.entries
-            .where((e) => e.value.isNotEmpty)
-            .map((e) => e.key)
-            .toList();
-
-    // Keep the same order as _allCategoryIcons
-    activeCategories.sort(
-      (a, b) => _allCategoryIcons.keys
-          .toList()
-          .indexOf(a)
-          .compareTo(_allCategoryIcons.keys.toList().indexOf(b)),
-    );
-
-    if (!mounted) return;
-    setState(() {
-      allItemsByCategory = categorized;
-      _displayedByCategory = {
-        for (final e in categorized.entries) e.key: List.of(e.value),
-      };
-      _activeCategories = activeCategories;
-      _loading = false;
-    });
-
-    // Initialize controllers for active categories
-    for (final cat in activeCategories) {
-      if (!_pageControllers.containsKey(cat)) {
-        _pageControllers[cat] = PageController(viewportFraction: 0.85);
-        _currentPages[cat] = 0;
-      }
-    }
+    final mainCategory = item['mainCategory']?.toString().trim() ?? '';
+    return mainCategory.isEmpty ? 'Other' : mainCategory;
   }
 
   void _shuffle() {
@@ -342,123 +373,146 @@ class _BrowsePageState extends State<BrowsePage>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: linen,
+      drawer: const AppDrawer(),
       body: SafeArea(
         child: FadeTransition(
           opacity: _fadeAnimation,
           child: SlideTransition(
             position: _slideAnimation,
-            child: CustomScrollView(
-              slivers: [
-                // App Bar
-                ModernSliverAppBar(
-                  title: 'Browse',
-                  centerTitle: false,
-                  actions: [
-                    AnimatedActionButton(
-                      icon: Icons.chat_bubble_outline_rounded,
-                      onPressed:
-                          () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const ChatScreen(),
+            child: RefreshIndicator(
+              onRefresh: _loadItems,
+              color: forestInk,
+              backgroundColor: weatherSurface,
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  // App Bar
+                  ModernSliverAppBar(
+                    title: 'Browse',
+                    centerTitle: false,
+                    actions: [
+                      AnimatedActionButton(
+                        icon: Icons.chat_bubble_outline_rounded,
+                        onPressed:
+                            () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const ChatScreen(),
+                              ),
                             ),
-                          ),
-                      tooltip: 'Chat',
-                    ),
-                    AnimatedActionButton(
-                      icon: Icons.add_rounded,
-                      onPressed:
-                          () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const CreateOutfitPage(),
-                            ),
-                          ),
-                      tooltip: 'Create Outfit',
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                ),
+                        tooltip: 'Local wardrobe helper',
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                  ),
 
-                // Style Selector + View Toggle
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: _StyleSelector(
-                            currentStyle: _outfitStyles.firstWhere(
-                              (s) => s.mode == _shuffleMode,
+                  // Style Selector + View Toggle
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _StyleSelector(
+                              currentStyle: _outfitStyles.firstWhere(
+                                (s) => s.mode == _shuffleMode,
+                              ),
+                              onChanged: (mode) {
+                                setState(() => _shuffleMode = mode);
+                                _shuffle();
+                              },
+                              styles: _outfitStyles,
                             ),
-                            onChanged: (mode) {
-                              setState(() => _shuffleMode = mode);
-                              _shuffle();
-                            },
-                            styles: _outfitStyles,
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        IconButton(
-                          onPressed:
-                              () => setState(() => _isGridView = !_isGridView),
-                          icon: Icon(
-                            _isGridView
-                                ? Icons.view_carousel_rounded
-                                : Icons.grid_view_rounded,
-                            color: forestInk,
-                            size: 24,
-                          ),
-                          tooltip: _isGridView ? 'Carousel View' : 'Grid View',
-                          style: IconButton.styleFrom(
-                            backgroundColor: linen,
-                            foregroundColor: forestInk,
-                            padding: const EdgeInsets.all(12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color: softSage.withValues(alpha: 0.2),
+                          const SizedBox(width: 12),
+                          IconButton(
+                            onPressed:
+                                () =>
+                                    setState(() => _isGridView = !_isGridView),
+                            icon: Icon(
+                              _isGridView
+                                  ? Icons.view_carousel_rounded
+                                  : Icons.grid_view_rounded,
+                              color: forestInk,
+                              size: 24,
+                            ),
+                            tooltip:
+                                _isGridView ? 'Carousel View' : 'Grid View',
+                            style: IconButton.styleFrom(
+                              backgroundColor: weatherSurface,
+                              foregroundColor: forestInk,
+                              padding: const EdgeInsets.all(12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                side: BorderSide(
+                                  color: softSage.withValues(alpha: 0.2),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
 
-                // Content
-                _loading
-                    ? SliverFillRemaining(
-                      child: Center(
-                        child: CircularProgressIndicator(color: forestInk),
-                      ),
-                    )
-                    : _activeCategories.isEmpty
-                    ? SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: _buildEmptyWardrobe(),
-                    )
-                    : SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 100),
-                        child:
-                            _isGridView
-                                ? _buildGridView()
-                                : Column(
-                                  children:
-                                      _activeCategories
-                                          .map(
-                                            (cat) => _buildCarouselSection(
-                                              cat,
-                                              _displayedByCategory[cat] ?? [],
-                                            ),
-                                          )
-                                          .toList(),
+                  // Content
+                  _loading
+                      ? SliverFillRemaining(
+                        child: Center(
+                          child: CircularProgressIndicator(color: forestInk),
+                        ),
+                      )
+                      : _loadError != null && _activeCategories.isEmpty
+                      ? SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  _loadError!,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: forestInk),
                                 ),
+                                const SizedBox(height: 12),
+                                FilledButton.icon(
+                                  onPressed: _loadItems,
+                                  icon: const Icon(Icons.refresh_rounded),
+                                  label: const Text('Try again'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                      : _activeCategories.isEmpty
+                      ? SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: _buildEmptyWardrobe(),
+                      )
+                      : SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 100),
+                          child:
+                              _isGridView
+                                  ? _buildGridView()
+                                  : Column(
+                                    children:
+                                        _activeCategories
+                                            .map(
+                                              (cat) => _buildCarouselSection(
+                                                cat,
+                                                _displayedByCategory[cat] ?? [],
+                                              ),
+                                            )
+                                            .toList(),
+                                  ),
+                        ),
                       ),
-                    ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -516,8 +570,11 @@ class _BrowsePageState extends State<BrowsePage>
     List<Map<String, dynamic>> items,
   ) {
     final currentPage = _currentPages[category] ?? 0;
-    final categoryColor = _getCategoryColor(category);
-    final categoryIcon = _allCategoryIcons[category] ?? Icons.checkroom_rounded;
+    final mainCategory = items.isEmpty
+        ? category
+        : items.first['mainCategory']?.toString() ?? category;
+    final categoryColor = _getCategoryColor(mainCategory);
+    final categoryIcon = _getSectionIcon(category, mainCategory);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 32),
@@ -621,13 +678,16 @@ class _BrowsePageState extends State<BrowsePage>
   }
 
   Widget _buildCarouselCard(Map<String, dynamic> item, Color categoryColor) {
-    final imagePath = item['imagePath'] as String?;
-    final hasImage = imagePath != null && imagePath.isNotEmpty;
+    final imagePath = item['imagePath']?.toString() ?? '';
+    final imageProvider =
+        StorageService.hasPhoto(item)
+            ? StorageService.imageProviderForPath(imagePath)
+            : null;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: linen,
+        color: weatherSurface,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: categoryColor.withValues(alpha: 0.2)),
         boxShadow: [
@@ -644,9 +704,9 @@ class _BrowsePageState extends State<BrowsePage>
           fit: StackFit.expand,
           children: [
             // Full image, no crop - transparent background
-            if (hasImage)
-              Image.file(
-                File(imagePath),
+            if (imageProvider != null)
+              Image(
+                image: imageProvider,
                 fit: BoxFit.contain,
                 errorBuilder:
                     (_, __, ___) => Center(
@@ -683,7 +743,7 @@ class _BrowsePageState extends State<BrowsePage>
                 ),
                 child: Text(
                   item['brand'] as String? ?? 'No brand',
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: Colors.white,
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
@@ -706,9 +766,11 @@ class _BrowsePageState extends State<BrowsePage>
       children:
           _activeCategories.map((category) {
             final items = _displayedByCategory[category] ?? [];
-            final categoryColor = _getCategoryColor(category);
-            final categoryIcon =
-                _allCategoryIcons[category] ?? Icons.checkroom_rounded;
+            final mainCategory = items.isEmpty
+                ? category
+                : items.first['mainCategory']?.toString() ?? category;
+            final categoryColor = _getCategoryColor(mainCategory);
+            final categoryIcon = _getSectionIcon(category, mainCategory);
 
             if (items.isEmpty) return const SizedBox.shrink();
 
@@ -777,18 +839,25 @@ class _BrowsePageState extends State<BrowsePage>
   }
 
   Widget _buildGridCard(Map<String, dynamic> item, Color categoryColor) {
-    final imagePath = item['imagePath'] as String?;
-    final hasImage = imagePath != null && imagePath.isNotEmpty;
+    final imagePath = item['imagePath']?.toString() ?? '';
+    final imageProvider =
+        StorageService.hasPhoto(item)
+            ? StorageService.imageProviderForPath(imagePath)
+            : null;
 
     return GestureDetector(
-      onTap:
-          () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => ItemDetailPage(item: item)),
-          ).then((_) => wardrobeRefresh.value++),
+      onTap: () async {
+        final changed = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ItemDetailPage(item: item, isWeb: kIsWeb),
+          ),
+        );
+        if (changed == true) wardrobeRefresh.value++;
+      },
       child: Container(
         decoration: BoxDecoration(
-          color: linen,
+          color: weatherSurface,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: categoryColor.withValues(alpha: 0.2)),
           boxShadow: [
@@ -812,13 +881,13 @@ class _BrowsePageState extends State<BrowsePage>
                   ),
                 ),
                 child:
-                    hasImage
+                    imageProvider != null
                         ? ClipRRect(
                           borderRadius: const BorderRadius.vertical(
                             top: Radius.circular(16),
                           ),
-                          child: Image.file(
-                            File(imagePath!),
+                          child: Image(
+                            image: imageProvider,
                             fit: BoxFit.contain,
                             width: double.infinity,
                             errorBuilder:
@@ -897,6 +966,25 @@ class _BrowsePageState extends State<BrowsePage>
         return const Color(0xFF74C69D);
     }
   }
+
+  IconData _getSectionIcon(String category, String mainCategory) {
+    switch (category.toLowerCase()) {
+      case 'cap':
+      case 'caps':
+      case 'hat':
+      case 'hats':
+        return Icons.sports_baseball_rounded;
+      case 'necklace':
+      case 'necklaces':
+        return Icons.diamond_rounded;
+      case 'shoe':
+      case 'shoes':
+      case 'sport shoes':
+        return Icons.directions_walk_rounded;
+      default:
+        return _allCategoryIcons[mainCategory] ?? Icons.checkroom_rounded;
+    }
+  }
 }
 
 // ============ Style Selector ============
@@ -922,7 +1010,7 @@ class _StyleSelector extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(
-            color: linen,
+            color: weatherSurface,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: softSage.withValues(alpha: 0.2)),
             boxShadow: [
@@ -974,7 +1062,7 @@ class _StyleSelector extends StatelessWidget {
       builder:
           (context) => Container(
             decoration: BoxDecoration(
-              color: linen,
+              color: weatherSurface,
               borderRadius: const BorderRadius.vertical(
                 top: Radius.circular(28),
               ),
@@ -1103,7 +1191,7 @@ class _EmptyCategoryCard extends StatelessWidget {
       height: 160,
       margin: const EdgeInsets.symmetric(horizontal: 20),
       decoration: BoxDecoration(
-        color: linen,
+        color: weatherSurface,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: color.withValues(alpha: 0.2)),
       ),
@@ -1596,6 +1684,10 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
 
   Widget _buildPreviewItem(String category, double height) {
     final imagePath = selectedImages[category];
+    final imageProvider =
+        imagePath == null
+            ? null
+            : StorageService.imageProviderForPath(imagePath);
     final hasItems = allItemsByCategory[category]?.isNotEmpty ?? false;
 
     return FadeTransition(
@@ -1612,7 +1704,7 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
               color: linen,
               border: Border.all(
                 color:
-                    imagePath != null
+                    imageProvider != null
                         ? forestInk.withValues(alpha: 0.3)
                         : softSage.withValues(alpha: 0.3),
                 width: 2,
@@ -1621,11 +1713,11 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
             child: Stack(
               children: [
                 // Main content
-                if (imagePath != null)
+                if (imageProvider != null)
                   ClipRRect(
                     borderRadius: BorderRadius.circular(14),
-                    child: Image.file(
-                      File(imagePath),
+                    child: Image(
+                      image: imageProvider,
                       width: double.infinity,
                       height: double.infinity,
                       fit: BoxFit.contain,
@@ -1684,7 +1776,7 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
                     ),
                     child: Text(
                       category,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: linen,
                         fontSize: 10,
                         fontWeight: FontWeight.w600,
@@ -1840,7 +1932,7 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
             Text(message, style: const TextStyle(fontSize: 14)),
           ],
         ),
-        backgroundColor: const Color(0xFF2D6A4F),
+        backgroundColor: forestInk,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
@@ -1851,6 +1943,7 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: linen,
+      drawer: const AppDrawer(),
       body: SafeArea(
         child: FadeTransition(
           opacity: _fadeAnimation,
@@ -1859,7 +1952,7 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
             child: CustomScrollView(
               slivers: [
                 // App Bar
-                SliverAppBar(
+                ModernSliverAppBar(
                   floating: true,
                   snap: true,
                   elevation: 0,
@@ -1869,15 +1962,7 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
                     icon: Icon(Icons.arrow_back_rounded, color: forestInk),
                     onPressed: () => Navigator.pop(context),
                   ),
-                  title: Text(
-                    isEditing ? 'Edit Outfit' : 'Create Outfit',
-                    style: TextStyle(
-                      color: forestInk,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 22,
-                      letterSpacing: -0.3,
-                    ),
-                  ),
+                  title: isEditing ? 'Edit Outfit' : 'Create Outfit',
                   centerTitle: false,
                 ),
 
@@ -1947,7 +2032,7 @@ class _CreateOutfitPageState extends State<CreateOutfitPage>
                                     color: forestInk.withValues(alpha: 0.4),
                                   ),
                                   filled: true,
-                                  fillColor: Colors.white,
+                                  fillColor: linen,
                                   border: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(14),
                                     borderSide: BorderSide.none,
@@ -2030,6 +2115,10 @@ class _ItemSelectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final imageProvider = StorageService.imageProviderForPath(
+      item['imagePath']?.toString() ?? '',
+    );
+
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -2056,11 +2145,14 @@ class _ItemSelectionCard extends StatelessWidget {
                 ),
                 child: Container(
                   color: softSage.withValues(alpha: 0.1),
-                  child: Image.file(
-                    File(item['imagePath']),
-                    fit: BoxFit.contain,
-                    width: double.infinity,
-                  ),
+                  child:
+                      imageProvider == null
+                          ? Icon(Icons.image_rounded, color: softSage)
+                          : Image(
+                            image: imageProvider,
+                            fit: BoxFit.contain,
+                            width: double.infinity,
+                          ),
                 ),
               ),
             ),
@@ -2175,9 +2267,7 @@ class _OutfitViewPageState extends State<OutfitViewPage>
           position: _slideAnimation,
           child:
               _isLoading
-                  ? const Center(
-                    child: CircularProgressIndicator(color: forestInk),
-                  )
+                  ? Center(child: CircularProgressIndicator(color: forestInk))
                   : _outfits.isEmpty
                   ? _buildEmptyState()
                   : ListView.builder(
@@ -2725,6 +2815,7 @@ class PlanPage extends StatefulWidget {
 class _PlanPageState extends State<PlanPage> {
   List<Map<String, dynamic>> _plans = [];
   bool _loading = true;
+  String? _plansError;
 
   late DateTime _selected;
   late DateTime _visibleMonth;
@@ -2734,6 +2825,7 @@ class _PlanPageState extends State<PlanPage> {
   Map<String, _DayWeather> _forecast = {};
   bool _weatherLoading = true;
   String? _weatherError;
+  String? _forecastError;
   int _weatherRequest = 0; // ignores answers from older requests
 
   @override
@@ -2746,12 +2838,27 @@ class _PlanPageState extends State<PlanPage> {
   }
 
   Future<void> _load() async {
-    final plans = await DBHelper.instance.getPlans();
     if (!mounted) return;
     setState(() {
-      _plans = plans;
-      _loading = false;
+      _loading = true;
+      _plansError = null;
     });
+    try {
+      final plans = await DBHelper.instance.getPlans();
+      if (!mounted) return;
+      setState(() {
+        _plans = plans;
+        _loading = false;
+      });
+    } catch (error, stackTrace) {
+      debugPrint('Could not load planned outfits: $error\n$stackTrace');
+      if (!mounted) return;
+      setState(() {
+        _plansError =
+            'Could not load your plans. Check local storage and retry.';
+        _loading = false;
+      });
+    }
   }
 
   Future<void> _loadWeather() async {
@@ -2759,6 +2866,7 @@ class _PlanPageState extends State<PlanPage> {
     setState(() {
       _weatherLoading = true;
       _weatherError = null;
+      _forecastError = null;
       _here = null;
       _forecast = {};
     });
@@ -2769,7 +2877,16 @@ class _PlanPageState extends State<PlanPage> {
       if (!mounted || request != _weatherRequest) return;
       setState(() => _here = here);
 
-      final forecast = await _fetchForecast(here.latitude, here.longitude);
+      Map<String, _DayWeather> forecast = {};
+      try {
+        forecast = await _fetchForecast(here.latitude, here.longitude);
+      } catch (error) {
+        if (!mounted || request != _weatherRequest) return;
+        setState(
+          () =>
+              _forecastError = error.toString().replaceFirst('Exception: ', ''),
+        );
+      }
       if (!mounted || request != _weatherRequest) return;
       setState(() {
         _forecast = forecast;
@@ -2921,9 +3038,9 @@ class _PlanPageState extends State<PlanPage> {
                             color: forestInk,
                             shape: BoxShape.circle,
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.add_rounded,
-                            color: Colors.white,
+                            color: linen,
                             size: 22,
                           ),
                         ),
@@ -3054,10 +3171,11 @@ class _PlanPageState extends State<PlanPage> {
 
     return Scaffold(
       backgroundColor: linen,
+      drawer: const AppDrawer(),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _planOutfit,
         backgroundColor: forestInk,
-        foregroundColor: Colors.white,
+        foregroundColor: linen,
         icon: const Icon(Icons.add_rounded),
         label: const Text('Plan outfit'),
       ),
@@ -3065,6 +3183,28 @@ class _PlanPageState extends State<PlanPage> {
         child:
             _loading
                 ? Center(child: CircularProgressIndicator(color: forestInk))
+                : _plansError != null
+                ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _plansError!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: forestInk),
+                        ),
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                          onPressed: _load,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Try again'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
                 : Column(
                   children: [
                     _buildTopBar(),
@@ -3128,7 +3268,7 @@ class _PlanPageState extends State<PlanPage> {
                     vertical: 10,
                   ),
                   decoration: BoxDecoration(
-                    color: Colors.white,
+                    color: linen,
                     borderRadius: BorderRadius.circular(22),
                   ),
                   child: Row(
@@ -3442,7 +3582,8 @@ class _PlanPageState extends State<PlanPage> {
     }
 
     final day = _forecast[_planIso(_selected)];
-    if (day == null) {
+    final isToday = _planIso(_selected) == _planIso(DateTime.now());
+    if (day == null && !isToday) {
       return _weatherShell(
         child: Row(
           children: [
@@ -3453,7 +3594,8 @@ class _PlanPageState extends State<PlanPage> {
             const SizedBox(width: 14),
             Expanded(
               child: Text(
-                'No forecast for this day yet (forecasts cover the next 16 days).',
+                _forecastError ??
+                    'No forecast for this day yet (forecasts cover the next 16 days).',
                 style: TextStyle(color: forestInk),
               ),
             ),
@@ -3462,11 +3604,19 @@ class _PlanPageState extends State<PlanPage> {
       );
     }
 
-    final isToday = _planIso(_selected) == _planIso(DateTime.now());
-    final code = isToday ? here.weatherCode : day.code;
-    final temp = isToday ? here.temperatureC : day.max;
-    final feels = isToday ? here.feelsLikeC : day.feelsMax;
+    final code = day?.code ?? here.weatherCode;
+    final temp = day?.max ?? here.temperatureC;
+    final feels = day?.feelsMax ?? here.feelsLikeC;
     final color = _weatherColor(code);
+    final dayForTip =
+        day ??
+        _DayWeather(
+          code: here.weatherCode,
+          max: here.temperatureC,
+          min: here.temperatureC,
+          feelsMax: here.feelsLikeC,
+          rain: 0,
+        );
 
     return _weatherShell(
       onTap: _loadWeather,
@@ -3503,7 +3653,9 @@ class _PlanPageState extends State<PlanPage> {
                       ),
                     ),
                     Text(
-                      'H ${day.max.round()}° / L ${day.min.round()}° · Rain ${day.rain}%',
+                      day == null
+                          ? 'Current conditions · Humidity ${here.humidity}%'
+                          : 'H ${day.max.round()}° / L ${day.min.round()}° · Rain ${day.rain}%',
                       style: TextStyle(
                         fontSize: 13,
                         color: forestInk.withValues(alpha: 0.6),
@@ -3526,7 +3678,7 @@ class _PlanPageState extends State<PlanPage> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  _outfitTip(day),
+                  _outfitTip(dayForTip),
                   style: TextStyle(
                     fontSize: 13.5,
                     color: forestInk.withValues(alpha: 0.8),
@@ -3723,7 +3875,7 @@ class _PlanDayCell extends StatelessWidget {
             margin: const EdgeInsets.symmetric(horizontal: 3),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: selected ? forestInk : Colors.white,
+              color: selected ? forestInk : linen,
               borderRadius: BorderRadius.circular(12),
               border:
                   isToday && !selected
@@ -3736,7 +3888,7 @@ class _PlanDayCell extends StatelessWidget {
                 fontSize: 16,
                 fontWeight:
                     selected || isToday ? FontWeight.w800 : FontWeight.w500,
-                color: selected ? Colors.white : forestInk,
+                color: selected ? linen : forestInk,
               ),
             ),
           ),
@@ -3747,9 +3899,7 @@ class _PlanDayCell extends StatelessWidget {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color:
-                  planned
-                      ? const Color(0xFF2E7D32)
-                      : softSage.withValues(alpha: 0.35),
+                  planned ? successGreen : softSage.withValues(alpha: 0.35),
             ),
           ),
         ],
@@ -3783,6 +3933,8 @@ class _PlanOutfitThumb extends StatelessWidget {
       Icons.checkroom_rounded,
       color: forestInk.withValues(alpha: 0.5),
     );
+    final imageProvider =
+        path == null ? null : StorageService.imageProviderForPath(path);
     return Container(
       width: 48,
       height: 48,
@@ -3792,10 +3944,10 @@ class _PlanOutfitThumb extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child:
-          path == null || kIsWeb
+          imageProvider == null
               ? fallback
-              : Image.file(
-                File(path),
+              : Image(
+                image: imageProvider,
                 fit: BoxFit.contain,
                 errorBuilder: (_, __, ___) => fallback,
               ),
@@ -3817,10 +3969,10 @@ class PlanTile extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF2E7D32).withValues(alpha: 0.06),
+        color: successGreen.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: const Color(0xFF2E7D32).withValues(alpha: 0.2),
+          color: successGreen.withValues(alpha: 0.2),
         ),
       ),
       child: Row(
@@ -3828,7 +3980,7 @@ class PlanTile extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFF2E7D32),
+              color: successGreen,
               borderRadius: BorderRadius.circular(14),
             ),
             child: const Icon(

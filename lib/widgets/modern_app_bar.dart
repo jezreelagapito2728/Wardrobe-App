@@ -27,28 +27,33 @@ class ModernAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.backgroundColor,
     this.surfaceTintColor,
     this.bottom,
-    this.toolbarHeight = kToolbarHeight,
+    this.toolbarHeight = 72,
     this.titleStyle,
     this.automaticallyImplyLeading = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    final effectiveBackgroundColor = backgroundColor ?? linen;
+    final effectiveBackgroundColor = backgroundColor ?? weatherAppBar;
     final effectiveSurfaceTintColor = surfaceTintColor ?? Colors.transparent;
-    final effectiveTitleStyle = titleStyle ?? TextStyle(
-      color: forestInk,
-      fontWeight: FontWeight.w700,
-      fontSize: 28,
-      letterSpacing: -0.5,
-    );
+    final colors = Theme.of(context).colorScheme;
+    final effectiveTitleStyle =
+        titleStyle ??
+        TextStyle(
+          color: colors.onSurface,
+          fontWeight: FontWeight.w700,
+          fontSize: 21,
+          letterSpacing: -0.25,
+        );
 
     return AppBar(
-      title: Text(title, style: effectiveTitleStyle),
+      title: _ModernAppBarTitle(title: title, style: effectiveTitleStyle),
       centerTitle: centerTitle,
       elevation: elevation,
       backgroundColor: effectiveBackgroundColor,
       surfaceTintColor: effectiveSurfaceTintColor,
+      iconTheme: IconThemeData(color: colors.onSurface),
+      shape: Border(bottom: BorderSide(color: softSage.withValues(alpha: 0.2))),
       leading: leading,
       automaticallyImplyLeading: automaticallyImplyLeading,
       actions: actions,
@@ -57,14 +62,17 @@ class ModernAppBar extends StatelessWidget implements PreferredSizeWidget {
       scrolledUnderElevation: 0,
       systemOverlayStyle: SystemUiOverlayStyle(
         statusBarColor: effectiveBackgroundColor,
-        statusBarIconBrightness: Brightness.dark,
-        statusBarBrightness: Brightness.light,
+        statusBarIconBrightness:
+            appDarkMode.value ? Brightness.light : Brightness.dark,
+        statusBarBrightness:
+            appDarkMode.value ? Brightness.dark : Brightness.light,
       ),
     );
   }
 
   @override
-  Size get preferredSize => Size.fromHeight(toolbarHeight + (bottom?.preferredSize.height ?? 0));
+  Size get preferredSize =>
+      Size.fromHeight(toolbarHeight + (bottom?.preferredSize.height ?? 0));
 }
 
 // Sliver version for CustomScrollView
@@ -82,6 +90,7 @@ class ModernSliverAppBar extends StatelessWidget {
   final bool automaticallyImplyLeading;
   final bool floating;
   final bool snap;
+  final double toolbarHeight;
 
   const ModernSliverAppBar({
     super.key,
@@ -98,28 +107,35 @@ class ModernSliverAppBar extends StatelessWidget {
     this.automaticallyImplyLeading = true,
     this.floating = false,
     this.snap = false,
+    this.toolbarHeight = 72,
   });
 
   @override
   Widget build(BuildContext context) {
-    final effectiveBackgroundColor = backgroundColor ?? linen;
+    final effectiveBackgroundColor = backgroundColor ?? weatherAppBar;
     final effectiveSurfaceTintColor = surfaceTintColor ?? Colors.transparent;
-    final effectiveTitleStyle = titleStyle ?? TextStyle(
-      color: forestInk,
-      fontWeight: FontWeight.w700,
-      fontSize: 28,
-      letterSpacing: -0.5,
-    );
+    final colors = Theme.of(context).colorScheme;
+    final effectiveTitleStyle =
+        titleStyle ??
+        TextStyle(
+          color: colors.onSurface,
+          fontWeight: FontWeight.w700,
+          fontSize: 21,
+          letterSpacing: -0.25,
+        );
 
     return SliverAppBar(
-      title: Text(title, style: effectiveTitleStyle),
+      title: _ModernAppBarTitle(title: title, style: effectiveTitleStyle),
       centerTitle: centerTitle,
       elevation: elevation,
       backgroundColor: effectiveBackgroundColor,
       surfaceTintColor: effectiveSurfaceTintColor,
+      iconTheme: IconThemeData(color: colors.onSurface),
+      shape: Border(bottom: BorderSide(color: softSage.withValues(alpha: 0.2))),
       leading: leading,
       automaticallyImplyLeading: automaticallyImplyLeading,
       actions: actions,
+      toolbarHeight: toolbarHeight,
       expandedHeight: expandedHeight,
       flexibleSpace: flexibleSpace,
       floating: floating,
@@ -127,54 +143,89 @@ class ModernSliverAppBar extends StatelessWidget {
       scrolledUnderElevation: 0,
       systemOverlayStyle: SystemUiOverlayStyle(
         statusBarColor: effectiveBackgroundColor,
-        statusBarIconBrightness: Brightness.dark,
-        statusBarBrightness: Brightness.light,
+        statusBarIconBrightness:
+            appDarkMode.value ? Brightness.light : Brightness.dark,
+        statusBarBrightness:
+            appDarkMode.value ? Brightness.dark : Brightness.light,
       ),
+    );
+  }
+}
+
+class _ModernAppBarTitle extends StatelessWidget {
+  final String title;
+  final TextStyle style;
+
+  const _ModernAppBarTitle({required this.title, required this.style});
+
+  @override
+  Widget build(BuildContext context) {
+    final foregroundColor = Theme.of(context).colorScheme.onSurface;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: weatherAccent.withValues(alpha: 0.22),
+            borderRadius: BorderRadius.circular(13),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Image.asset(
+            'assets/porma_icon.png',
+            fit: BoxFit.cover,
+            semanticLabel: 'Porma',
+          ),
+        ),
+        const SizedBox(width: 11),
+        Flexible(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          ),
+        ),
+      ],
     );
   }
 }
 
 // Modern button styles
 class ModernButtonStyles {
-  static ElevatedButtonThemeData get elevatedButtonTheme => ElevatedButtonThemeData(
-    style: ElevatedButton.styleFrom(
-      backgroundColor: forestInk,
-      foregroundColor: linen,
-      elevation: 0,
-      shadowColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      textStyle: const TextStyle(
-        fontSize: 16,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-  );
+  static ElevatedButtonThemeData get elevatedButtonTheme =>
+      ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: forestInk,
+          foregroundColor: linen,
+          elevation: 0,
+          shadowColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+      );
 
-  static OutlinedButtonThemeData get outlinedButtonTheme => OutlinedButtonThemeData(
-    style: OutlinedButton.styleFrom(
-      foregroundColor: forestInk,
-      side: BorderSide(color: softSage, width: 2),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      textStyle: const TextStyle(
-        fontSize: 16,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-  );
+  static OutlinedButtonThemeData get outlinedButtonTheme =>
+      OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: forestInk,
+          side: BorderSide(color: softSage, width: 2),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+      );
 
   static TextButtonThemeData get textButtonTheme => TextButtonThemeData(
     style: TextButton.styleFrom(
       foregroundColor: forestInk,
-      textStyle: const TextStyle(
-        fontSize: 16,
-        fontWeight: FontWeight.w500,
-      ),
+      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
     ),
   );
 
@@ -250,16 +301,19 @@ class ModernCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveColor = color ?? linen;
+    final effectiveColor = color ?? weatherSurface;
     final effectiveBorderRadius = borderRadius ?? BorderRadius.circular(20);
-    final effectiveBorder = border ?? Border.all(color: softSage.withValues(alpha: 0.2));
-    final effectiveShadow = boxShadow ?? [
-      BoxShadow(
-        color: forestInk.withValues(alpha: 0.04),
-        blurRadius: 12,
-        offset: const Offset(0, 4),
-      ),
-    ];
+    final effectiveBorder =
+        border ?? Border.all(color: softSage.withValues(alpha: 0.2));
+    final effectiveShadow =
+        boxShadow ??
+        [
+          BoxShadow(
+            color: forestInk.withValues(alpha: 0.04),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ];
 
     Widget card = Container(
       padding: padding,
@@ -342,10 +396,16 @@ class ModernTextField extends StatelessWidget {
         hintText: hintText,
         labelStyle: TextStyle(color: forestInk.withValues(alpha: 0.6)),
         hintStyle: TextStyle(color: forestInk.withValues(alpha: 0.4)),
-        prefixIcon: prefixIcon != null ? IconTheme(data: IconThemeData(color: softSage, size: 22), child: prefixIcon!) : null,
+        prefixIcon:
+            prefixIcon != null
+                ? IconTheme(
+                  data: IconThemeData(color: softSage, size: 22),
+                  child: prefixIcon!,
+                )
+                : null,
         suffixIcon: suffixIcon,
         filled: true,
-        fillColor: Colors.white,
+        fillColor: weatherSurface,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: softSage.withValues(alpha: 0.3)),
@@ -366,7 +426,10 @@ class ModernTextField extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: errorRed, width: 2),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 16,
+        ),
       ),
     );
   }
@@ -401,9 +464,12 @@ class ModernDropdown<T> extends StatelessWidget {
       decoration: InputDecoration(
         labelText: label,
         labelStyle: TextStyle(color: forestInk.withValues(alpha: 0.6)),
-        prefixIcon: prefixIcon != null ? Icon(prefixIcon, color: softSage, size: 22) : null,
+        prefixIcon:
+            prefixIcon != null
+                ? Icon(prefixIcon, color: softSage, size: 22)
+                : null,
         filled: true,
-        fillColor: Colors.white,
+        fillColor: weatherSurface,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: softSage.withValues(alpha: 0.3)),
@@ -416,7 +482,10 @@ class ModernDropdown<T> extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: forestInk, width: 2),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 16,
+        ),
       ),
       items: items,
       dropdownColor: linen,
@@ -447,7 +516,8 @@ class AnimatedActionButton extends StatefulWidget {
   State<AnimatedActionButton> createState() => _AnimatedActionButtonState();
 }
 
-class _AnimatedActionButtonState extends State<AnimatedActionButton> with SingleTickerProviderStateMixin {
+class _AnimatedActionButtonState extends State<AnimatedActionButton>
+    with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _scaleAnimation;
 
@@ -458,9 +528,10 @@ class _AnimatedActionButtonState extends State<AnimatedActionButton> with Single
       duration: const Duration(milliseconds: 150),
       vsync: this,
     );
-    _scaleAnimation = Tween<double>(begin: 1.0, end: 0.85).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
+    _scaleAnimation = Tween<double>(
+      begin: 1.0,
+      end: 0.85,
+    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
   }
 
   @override
@@ -486,16 +557,25 @@ class _AnimatedActionButtonState extends State<AnimatedActionButton> with Single
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 4),
                 decoration: BoxDecoration(
-                  color: widget.backgroundColor ?? forestInk.withValues(alpha: 0.08),
+                  color:
+                      widget.backgroundColor ??
+                      forestInk.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: softSage.withValues(alpha: 0.2)),
                 ),
                 child: IconButton(
-                  icon: Icon(widget.icon, color: widget.foregroundColor ?? forestInk, size: 24),
+                  icon: Icon(
+                    widget.icon,
+                    color: widget.foregroundColor ?? forestInk,
+                    size: 24,
+                  ),
                   onPressed: widget.onPressed,
                   tooltip: widget.tooltip,
                   padding: const EdgeInsets.all(10),
-                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                  constraints: const BoxConstraints(
+                    minWidth: 44,
+                    minHeight: 44,
+                  ),
                 ),
               ),
             );

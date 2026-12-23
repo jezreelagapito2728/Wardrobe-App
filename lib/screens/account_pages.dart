@@ -1,11 +1,11 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../utils/constants.dart';
 import '../../widgets/modern_app_bar.dart';
+import '../../widgets/app_drawer.dart';
+import 'profile_tab.dart' show wardrobeRefresh;
 
 class EditProfilePage extends StatefulWidget {
   const EditProfilePage({super.key});
@@ -14,21 +14,17 @@ class EditProfilePage extends StatefulWidget {
   State<EditProfilePage> createState() => _EditProfilePageState();
 }
 
-class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProviderStateMixin {
+class _EditProfilePageState extends State<EditProfilePage>
+    with SingleTickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   final _fullNameController = TextEditingController();
   final _usernameController = TextEditingController();
   final _emailController = TextEditingController();
-  final _currentPasswordController = TextEditingController();
-  final _newPasswordController = TextEditingController();
 
   String? _selectedGender;
   DateTime? _selectedBirthday;
 
   bool _isLoading = false;
-  bool _showCurrentPassword = false;
-  bool _showNewPassword = false;
-  bool _isCurrentPasswordValid = false;
 
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
@@ -54,7 +50,9 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
     _slideAnimation = Tween<Offset>(
       begin: const Offset(0, 0.2),
       end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _animationController, curve: Curves.easeOutCubic));
+    ).animate(
+      CurvedAnimation(parent: _animationController, curve: Curves.easeOutCubic),
+    );
     _animationController.forward();
 
     _loadUserData();
@@ -66,30 +64,18 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
     _fullNameController.dispose();
     _usernameController.dispose();
     _emailController.dispose();
-    _currentPasswordController.dispose();
-    _newPasswordController.dispose();
     super.dispose();
   }
 
   Future<void> _loadUserData() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      final doc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .get();
-      final data = doc.data();
-      if (data != null) {
-        _fullNameController.text = data['fullName'] ?? '';
-        _usernameController.text = data['username'] ?? '';
-        _emailController.text = data['email'] ?? '';
-        _selectedGender = data['gender'];
-        if (data['birthday'] != null) {
-          _selectedBirthday = (data['birthday'] as Timestamp).toDate();
-        }
-        setState(() {});
-      }
-    }
+    final prefs = await SharedPreferences.getInstance();
+    _fullNameController.text = prefs.getString('profile_full_name') ?? '';
+    _usernameController.text = prefs.getString('profile_username') ?? '';
+    _emailController.text = prefs.getString('profile_email') ?? '';
+    _selectedGender = prefs.getString('profile_gender');
+    final birthday = prefs.getString('profile_birthday');
+    _selectedBirthday = birthday == null ? null : DateTime.tryParse(birthday);
+    if (mounted) setState(() {});
   }
 
   Future<void> _selectBirthday(BuildContext context) async {
@@ -120,59 +106,37 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
     }
   }
 
-  Future<void> _validateCurrentPassword(String inputPassword) async {
-    final user = FirebaseAuth.instance.currentUser;
-    final cred = EmailAuthProvider.credential(
-      email: user!.email!,
-      password: inputPassword,
-    );
-    try {
-      await user.reauthenticateWithCredential(cred);
-      setState(() => _isCurrentPasswordValid = true);
-    } catch (_) {
-      setState(() => _isCurrentPasswordValid = false);
-    }
-  }
-
   Future<void> _saveProfile() async {
     if (!_formKey.currentState!.validate()) return;
-
-    final user = FirebaseAuth.instance.currentUser;
-    final bool isChangingPassword =
-        _currentPasswordController.text.isNotEmpty &&
-        _newPasswordController.text.isNotEmpty;
-
-    if (isChangingPassword && !_isCurrentPasswordValid) {
-      _showError('Incorrect current password');
-      return;
-    }
 
     setState(() => _isLoading = true);
 
     try {
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user!.uid)
-          .update({
-            'fullName': _fullNameController.text.trim(),
-            'username': _usernameController.text.trim(),
-            'email': _emailController.text.trim(),
-            'gender': _selectedGender,
-            'birthday':
-                _selectedBirthday != null
-                    ? Timestamp.fromDate(_selectedBirthday!)
-                    : null,
-          });
-
-      if (isChangingPassword) {
-        await user.updatePassword(_newPasswordController.text.trim());
-        _showSuccess('Password updated. Please log in again.');
-        if (mounted) {
-          Navigator.pushNamedAndRemoveUntil(context, '/', (route) => false);
-        }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'profile_full_name',
+        _fullNameController.text.trim(),
+      );
+      await prefs.setString(
+        'profile_username',
+        _usernameController.text.trim(),
+      );
+      await prefs.setString('profile_email', _emailController.text.trim());
+      if (_selectedGender == null) {
+        await prefs.remove('profile_gender');
       } else {
-        _showSuccess('Profile updated successfully');
+        await prefs.setString('profile_gender', _selectedGender!);
       }
+      if (_selectedBirthday == null) {
+        await prefs.remove('profile_birthday');
+      } else {
+        await prefs.setString(
+          'profile_birthday',
+          _selectedBirthday!.toIso8601String(),
+        );
+      }
+      wardrobeRefresh.value++;
+      _showSuccess('Profile saved on this device');
     } catch (e) {
       _showError('Update failed: $e');
     } finally {
@@ -187,7 +151,9 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
           children: [
             const Icon(Icons.error_outline, color: Colors.white, size: 20),
             const SizedBox(width: 10),
-            Expanded(child: Text(message, style: const TextStyle(fontSize: 14))),
+            Expanded(
+              child: Text(message, style: const TextStyle(fontSize: 14)),
+            ),
           ],
         ),
         backgroundColor: Colors.red.shade600,
@@ -202,12 +168,16 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
       SnackBar(
         content: Row(
           children: [
-            const Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
+            const Icon(
+              Icons.check_circle_outline,
+              color: Colors.white,
+              size: 20,
+            ),
             const SizedBox(width: 10),
             Text(message, style: const TextStyle(fontSize: 14)),
           ],
         ),
-        backgroundColor: const Color(0xFF2D6A4F),
+        backgroundColor: forestInk,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
@@ -236,7 +206,7 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                   surfaceTintColor: Colors.transparent,
                   leading: IconButton(
                     icon: Icon(Icons.arrow_back_rounded, color: forestInk),
-                    onPressed: () => Navigator.pushReplacementNamed(context, '/settings'),
+                    onPressed: () => Navigator.pop(context),
                   ),
                 ),
 
@@ -259,10 +229,14 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                                 end: Alignment.bottomRight,
                               ),
                             ),
-                            child: const CircleAvatar(
+                            child: CircleAvatar(
                               radius: 50,
                               backgroundColor: forestInk,
-                              child: Icon(Icons.person_rounded, size: 56, color: linen),
+                              child: Icon(
+                                Icons.person_rounded,
+                                size: 56,
+                                color: linen,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 32),
@@ -271,13 +245,19 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                           _ModernCard(
                             child: Column(
                               children: [
-                                _buildTextField(_fullNameController, 'Full Name'),
-                                _buildTextField(_usernameController, 'Username'),
+                                _buildTextField(
+                                  _fullNameController,
+                                  'Full Name',
+                                ),
+                                _buildTextField(
+                                  _usernameController,
+                                  'Username',
+                                ),
                                 _buildTextField(
                                   _emailController,
                                   'Email',
                                   inputType: TextInputType.emailAddress,
-                                  readOnly: true,
+                                  requiredField: false,
                                 ),
                               ],
                             ),
@@ -294,7 +274,9 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                                   label: 'Gender',
                                   value: _selectedGender,
                                   items: _genders,
-                                  onChanged: (val) => setState(() => _selectedGender = val),
+                                  onChanged:
+                                      (val) =>
+                                          setState(() => _selectedGender = val),
                                   icon: Icons.person_outline_rounded,
                                 ),
                                 const SizedBox(height: 16),
@@ -309,39 +291,6 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
                           ),
 
                           const SizedBox(height: 20),
-
-                          // Security Section
-                          _ModernCard(
-                            title: 'Security',
-                            child: Column(
-                              children: [
-                                _ModernPasswordField(
-                                  controller: _currentPasswordController,
-                                  label: 'Current Password',
-                                  hint: 'Enter to change password',
-                                  obscureText: !_showCurrentPassword,
-                                  onChanged: _validateCurrentPassword,
-                                  onVisibilityToggle: () => setState(() => _showCurrentPassword = !_showCurrentPassword),
-                                  showVisibilityToggle: true,
-                                  isValid: _currentPasswordController.text.isNotEmpty ? _isCurrentPasswordValid : null,
-                                  icon: Icons.lock_outline_rounded,
-                                ),
-                                const SizedBox(height: 16),
-                                _ModernPasswordField(
-                                  controller: _newPasswordController,
-                                  label: 'New Password',
-                                  hint: 'At least 6 characters',
-                                  obscureText: !_showNewPassword,
-                                  onVisibilityToggle: () => setState(() => _showNewPassword = !_showNewPassword),
-                                  showVisibilityToggle: true,
-                                  showCheck: true,
-                                  icon: Icons.lock_rounded,
-                                ),
-                              ],
-                            ),
-                          ),
-
-                          const SizedBox(height: 32),
 
                           // Save Button
                           ScaleTransition(
@@ -374,21 +323,24 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
     TextEditingController controller,
     String label, {
     TextInputType inputType = TextInputType.text,
-    bool readOnly = false,
+    bool requiredField = true,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: TextFormField(
         controller: controller,
-        readOnly: readOnly,
         keyboardType: inputType,
         style: TextStyle(fontSize: 16, color: forestInk),
-        validator: (value) => value == null || value.isEmpty ? 'Please enter $label' : null,
+        validator:
+            (value) =>
+                requiredField && (value == null || value.isEmpty)
+                    ? 'Please enter $label'
+                    : null,
         decoration: InputDecoration(
           labelText: label,
           labelStyle: TextStyle(color: forestInk.withValues(alpha: 0.6)),
           filled: true,
-          fillColor: Colors.white,
+          fillColor: linen,
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
             borderSide: BorderSide(color: softSage.withValues(alpha: 0.3)),
@@ -401,7 +353,10 @@ class _EditProfilePageState extends State<EditProfilePage> with SingleTickerProv
             borderRadius: BorderRadius.circular(14),
             borderSide: BorderSide(color: forestInk, width: 2),
           ),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 16,
+          ),
         ),
       ),
     );
@@ -481,7 +436,7 @@ class _ModernDropdownField extends StatelessWidget {
         labelStyle: TextStyle(color: forestInk.withValues(alpha: 0.6)),
         prefixIcon: Icon(icon, color: softSage, size: 22),
         filled: true,
-        fillColor: Colors.white,
+        fillColor: linen,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: softSage.withValues(alpha: 0.3)),
@@ -494,14 +449,18 @@ class _ModernDropdownField extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: forestInk, width: 2),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 16,
+        ),
       ),
-      items: items.map((String value) {
-        return DropdownMenuItem<String>(
-          value: value,
-          child: Text(value, style: TextStyle(color: forestInk)),
-        );
-      }).toList(),
+      items:
+          items.map((String value) {
+            return DropdownMenuItem<String>(
+              value: value,
+              child: Text(value, style: TextStyle(color: forestInk)),
+            );
+          }).toList(),
       dropdownColor: linen,
       borderRadius: BorderRadius.circular(16),
       icon: Icon(Icons.keyboard_arrow_down_rounded, color: softSage),
@@ -534,14 +493,19 @@ class _ModernDateField extends StatelessWidget {
         labelText: label,
         labelStyle: TextStyle(color: forestInk.withValues(alpha: 0.6)),
         prefixIcon: Icon(icon, color: softSage, size: 22),
-        suffixIcon: value != null
-            ? IconButton(
-                icon: Icon(Icons.clear_rounded, color: forestInk.withValues(alpha: 0.5)),
-                onPressed: () => onTap(), // This would need a callback to clear
-              )
-            : null,
+        suffixIcon:
+            value != null
+                ? IconButton(
+                  icon: Icon(
+                    Icons.clear_rounded,
+                    color: forestInk.withValues(alpha: 0.5),
+                  ),
+                  onPressed:
+                      () => onTap(), // This would need a callback to clear
+                )
+                : null,
         filled: true,
-        fillColor: Colors.white,
+        fillColor: linen,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: softSage.withValues(alpha: 0.3)),
@@ -554,97 +518,14 @@ class _ModernDateField extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: forestInk, width: 2),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 16,
+        ),
       ),
       controller: TextEditingController(
-        text: value == null
-            ? ''
-            : '${value!.month}/${value!.day}/${value!.year}',
-      ),
-    );
-  }
-}
-
-// ============ Modern Password Field ============
-
-class _ModernPasswordField extends StatelessWidget {
-  final TextEditingController controller;
-  final String label;
-  final String hint;
-  final bool obscureText;
-  final ValueChanged<String>? onChanged;
-  final VoidCallback? onVisibilityToggle;
-  final bool showVisibilityToggle;
-  final bool showCheck;
-  final bool? isValid;
-  final IconData icon;
-
-  const _ModernPasswordField({
-    required this.controller,
-    required this.label,
-    required this.hint,
-    required this.obscureText,
-    this.onChanged,
-    this.onVisibilityToggle,
-    this.showVisibilityToggle = false,
-    this.showCheck = false,
-    this.isValid,
-    required this.icon,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final hasText = controller.text.isNotEmpty;
-    final isValidState = isValid ?? (hasText && controller.text.length >= 6);
-
-    return TextFormField(
-      controller: controller,
-      obscureText: obscureText,
-      onChanged: onChanged,
-      style: TextStyle(fontSize: 16, color: forestInk),
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: TextStyle(color: forestInk.withValues(alpha: 0.6)),
-        hintText: hint,
-        hintStyle: TextStyle(color: forestInk.withValues(alpha: 0.4)),
-        prefixIcon: Icon(icon, color: softSage, size: 22),
-        suffixIcon: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (hasText && !showVisibilityToggle) ...[
-              Icon(
-                isValidState ? Icons.check_circle_rounded : Icons.error_rounded,
-                color: isValidState ? const Color(0xFF2D6A4F) : Colors.red.shade600,
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-            ],
-            if (showVisibilityToggle)
-              IconButton(
-                icon: Icon(
-                  obscureText ? Icons.visibility_off_rounded : Icons.visibility_rounded,
-                  color: forestInk.withValues(alpha: 0.5),
-                  size: 20,
-                ),
-                onPressed: onVisibilityToggle,
-              ),
-          ],
-        ),
-        filled: true,
-        fillColor: Colors.white,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: softSage.withValues(alpha: 0.3)),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: softSage.withValues(alpha: 0.3)),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: forestInk, width: 2),
-        ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        text:
+            value == null ? '' : '${value!.month}/${value!.day}/${value!.year}',
       ),
     );
   }
@@ -679,31 +560,40 @@ class _ModernButton extends StatelessWidget {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
       height: height,
-      decoration: isOutlined
-          ? null
-          : BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              boxShadow: onPressed != null
-                  ? [
-                      BoxShadow(
-                        color: effectiveBackground.withValues(alpha: 0.3),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ]
-                  : [],
-            ),
+      decoration:
+          isOutlined
+              ? null
+              : BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                boxShadow:
+                    onPressed != null
+                        ? [
+                          BoxShadow(
+                            color: effectiveBackground.withValues(alpha: 0.3),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ]
+                        : [],
+              ),
       child: ElevatedButton(
         onPressed: onPressed,
         style: ElevatedButton.styleFrom(
-          backgroundColor: isOutlined ? Colors.transparent : effectiveBackground,
+          backgroundColor:
+              isOutlined ? Colors.transparent : effectiveBackground,
           foregroundColor: effectiveForeground,
           elevation: 0,
           shadowColor: Colors.transparent,
-          side: isOutlined
-              ? BorderSide(color: effectiveBackground.withValues(alpha: 0.5), width: 1.5)
-              : BorderSide.none,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          side:
+              isOutlined
+                  ? BorderSide(
+                    color: effectiveBackground.withValues(alpha: 0.5),
+                    width: 1.5,
+                  )
+                  : BorderSide.none,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 20),
         ),
         child: _buildLabel(),
@@ -747,7 +637,8 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderStateMixin {
+class _SettingsPageState extends State<SettingsPage>
+    with SingleTickerProviderStateMixin {
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
   late Animation<Offset> _slideAnimation;
@@ -769,7 +660,9 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     _slideAnimation = Tween<Offset>(
       begin: const Offset(0, 0.2),
       end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _animationController, curve: Curves.easeOutCubic));
+    ).animate(
+      CurvedAnimation(parent: _animationController, curve: Curves.easeOutCubic),
+    );
 
     _animationController.forward();
     _loadSettings();
@@ -783,11 +676,14 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
 
   Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
+    final darkMode = prefs.getBool('dark_mode') ?? false;
+    if (!mounted) return;
     setState(() {
       _notificationsOn = prefs.getBool('notifications_on') ?? true;
-      _darkMode = prefs.getBool('dark_mode') ?? false;
+      _darkMode = darkMode;
       _selectedLanguage = prefs.getString('language') ?? 'English';
     });
+    appDarkMode.value = darkMode;
   }
 
   Future<void> _saveSetting(String key, dynamic value) async {
@@ -799,16 +695,28 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
     }
   }
 
-  Future<void> _logout() async {
-    await FirebaseAuth.instance.signOut();
-    if (!mounted) return;
-    Navigator.pushNamedAndRemoveUntil(context, '/login', (route) => false);
+  Future<void> _setDarkMode(bool value) async {
+    setState(() => _darkMode = value);
+    appDarkMode.value = value;
+    try {
+      await _saveSetting('dark_mode', value);
+    } catch (error, stackTrace) {
+      debugPrint('Could not save dark mode preference: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (!mounted) return;
+      setState(() => _darkMode = !value);
+      appDarkMode.value = !value;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save your theme preference.')),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: linen,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      drawer: const AppDrawer(),
       body: SafeArea(
         child: FadeTransition(
           opacity: _fadeAnimation,
@@ -823,14 +731,17 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                   floating: true,
                   snap: true,
                   elevation: 0,
-                  backgroundColor: linen,
+                  backgroundColor: Theme.of(context).colorScheme.surface,
                   surfaceTintColor: Colors.transparent,
                 ),
 
                 // Content
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 8,
+                    ),
                     child: Column(
                       children: [
                         // Profile Section
@@ -840,17 +751,24 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                               icon: Icons.person_outline_rounded,
                               title: 'Edit Profile',
                               subtitle: 'Update your personal information',
-                              onTap: () => Navigator.pushNamed(context, '/edit-profile'),
+                              onTap:
+                                  () => Navigator.pushNamed(
+                                    context,
+                                    '/edit-profile',
+                                  ),
                             ),
                             _SettingsDivider(),
                             _SettingsTile(
                               icon: Icons.download_outlined,
                               title: 'Download App',
                               subtitle: 'Get the APK for easy sharing',
-                              onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const DownloadPage()),
-                              ),
+                              onTap:
+                                  () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => const DownloadPage(),
+                                    ),
+                                  ),
                             ),
                           ],
                         ),
@@ -864,7 +782,8 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                             _SettingsSwitchTile(
                               icon: Icons.notifications_outlined,
                               title: 'Notifications',
-                              subtitle: 'Receive outfit suggestions & reminders',
+                              subtitle:
+                                  'Receive outfit suggestions & reminders',
                               value: _notificationsOn,
                               onChanged: (v) {
                                 setState(() => _notificationsOn = v);
@@ -875,12 +794,9 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                             _SettingsSwitchTile(
                               icon: Icons.dark_mode_outlined,
                               title: 'Dark Mode',
-                              subtitle: 'Use dark theme (coming soon)',
+                              subtitle: 'Use a vibrant dark color palette',
                               value: _darkMode,
-                              onChanged: (v) {
-                                setState(() => _darkMode = v);
-                                _saveSetting('dark_mode', v);
-                              },
+                              onChanged: _setDarkMode,
                             ),
                             _SettingsDivider(),
                             _SettingsDropdownTile(
@@ -888,7 +804,13 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
                               title: 'Language',
                               subtitle: 'App display language',
                               value: _selectedLanguage,
-                              items: ['English', 'Spanish', 'French', 'German', 'Japanese'],
+                              items: [
+                                'English',
+                                'Spanish',
+                                'French',
+                                'German',
+                                'Japanese',
+                              ],
                               onChanged: (v) {
                                 setState(() => _selectedLanguage = v!);
                                 _saveSetting('language', v);
@@ -899,24 +821,16 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
 
                         const SizedBox(height: 20),
 
-                        // Account Section
+                        // Local storage Section
                         _SettingsCard(
-                          title: 'Account',
+                          title: 'Local storage',
                           children: [
                             _SettingsTile(
-                              icon: Icons.logout_rounded,
-                              title: 'Sign Out',
-                              subtitle: 'Log out of your account',
-                              isDestructive: true,
-                              onTap: _logout,
-                            ),
-                            _SettingsDivider(),
-                            _SettingsTile(
-                              icon: Icons.delete_forever_outlined,
-                              title: 'Delete Account',
-                              subtitle: 'Permanently remove your data',
-                              isDestructive: true,
-                              onTap: () => _showDeleteConfirmation(),
+                              icon: Icons.phone_android_rounded,
+                              title: 'Saved on this device',
+                              subtitle:
+                                  'Wardrobe items, photos, outfits, and settings stay on this device.',
+                              onTap: null,
                             ),
                           ],
                         ),
@@ -952,13 +866,19 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
 
                         const SizedBox(height: 40),
 
-                        // App tagline
-                        Text(
-                          'Wardrobe AI',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w500,
-                            color: forestInk.withValues(alpha: 0.4),
+                        // App branding
+                        Container(
+                          width: 150,
+                          height: 52,
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Image.asset(
+                            'assets/porma_wordmark.png',
+                            fit: BoxFit.contain,
+                            semanticLabel: 'Porma',
                           ),
                         ),
                         const SizedBox(height: 4),
@@ -981,41 +901,6 @@ class _SettingsPageState extends State<SettingsPage> with SingleTickerProviderSt
       ),
     );
   }
-
-  void _showDeleteConfirmation() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: linen,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Delete Account', style: TextStyle(color: forestInk, fontWeight: FontWeight.w700)),
-        content: Text(
-          'This action is irreversible. All your wardrobe items, outfits, and profile data will be permanently deleted.',
-          style: TextStyle(color: forestInk.withValues(alpha: 0.7)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('Cancel', style: TextStyle(color: forestInk.withValues(alpha: 0.7))),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(context);
-              // TODO: Implement account deletion
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Account deletion coming soon')),
-              );
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red.shade600,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            child: const Text('Delete', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 // ============ Settings UI Components ============
@@ -1028,14 +913,15 @@ class _SettingsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       decoration: BoxDecoration(
-        color: linen,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: softSage.withValues(alpha: 0.2)),
+        border: Border.all(color: colors.outlineVariant),
         boxShadow: [
           BoxShadow(
-            color: forestInk.withValues(alpha: 0.03),
+            color: colors.shadow.withValues(alpha: 0.08),
             blurRadius: 15,
             offset: const Offset(0, 4),
           ),
@@ -1052,7 +938,7 @@ class _SettingsCard extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: forestInk.withValues(alpha: 0.5),
+                  color: colors.onSurfaceVariant,
                   letterSpacing: 0.5,
                 ),
               ),
@@ -1069,7 +955,11 @@ class _SettingsDivider extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Divider(color: softSage.withValues(alpha: 0.15), height: 1, thickness: 1),
+      child: Divider(
+        color: Theme.of(context).colorScheme.outlineVariant,
+        height: 1,
+        thickness: 1,
+      ),
     );
   }
 }
@@ -1091,7 +981,8 @@ class _SettingsTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = isDestructive ? Colors.red.shade600 : forestInk;
+    final colors = Theme.of(context).colorScheme;
+    final color = isDestructive ? Colors.red.shade600 : colors.onSurface;
 
     return InkWell(
       onTap: onTap,
@@ -1103,7 +994,9 @@ class _SettingsTile extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.1),
+                color: (isDestructive ? Colors.red : colors.primary).withValues(
+                  alpha: 0.12,
+                ),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Icon(icon, size: 22, color: color),
@@ -1126,7 +1019,7 @@ class _SettingsTile extends StatelessWidget {
                     subtitle,
                     style: TextStyle(
                       fontSize: 13,
-                      color: forestInk.withValues(alpha: 0.5),
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -1135,7 +1028,7 @@ class _SettingsTile extends StatelessWidget {
             if (onTap != null)
               Icon(
                 Icons.chevron_right_rounded,
-                color: forestInk.withValues(alpha: 0.3),
+                color: colors.onSurfaceVariant.withValues(alpha: 0.6),
                 size: 22,
               ),
           ],
@@ -1162,6 +1055,7 @@ class _SettingsSwitchTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       child: Row(
@@ -1169,10 +1063,10 @@ class _SettingsSwitchTile extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: forestInk.withValues(alpha: 0.08),
+              color: colors.primary.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, size: 22, color: forestInk),
+            child: Icon(icon, size: 22, color: colors.primary),
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -1184,7 +1078,7 @@ class _SettingsSwitchTile extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
-                    color: forestInk,
+                    color: colors.onSurface,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -1192,7 +1086,7 @@ class _SettingsSwitchTile extends StatelessWidget {
                   subtitle,
                   style: TextStyle(
                     fontSize: 13,
-                    color: forestInk.withValues(alpha: 0.5),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -1201,10 +1095,10 @@ class _SettingsSwitchTile extends StatelessWidget {
           Switch(
             value: value,
             onChanged: onChanged,
-            activeColor: linen,
-            activeTrackColor: forestInk,
-            inactiveThumbColor: softSage,
-            inactiveTrackColor: softSage.withValues(alpha: 0.3),
+            activeColor: colors.onPrimary,
+            activeTrackColor: colors.primary,
+            inactiveThumbColor: colors.onSurfaceVariant,
+            inactiveTrackColor: colors.surfaceContainerHighest,
           ),
         ],
       ),
@@ -1231,6 +1125,7 @@ class _SettingsDropdownTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       child: Row(
@@ -1238,10 +1133,10 @@ class _SettingsDropdownTile extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: forestInk.withValues(alpha: 0.08),
+              color: colors.primary.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, size: 22, color: forestInk),
+            child: Icon(icon, size: 22, color: colors.primary),
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -1253,7 +1148,7 @@ class _SettingsDropdownTile extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
-                    color: forestInk,
+                    color: colors.onSurface,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -1261,7 +1156,7 @@ class _SettingsDropdownTile extends StatelessWidget {
                   subtitle,
                   style: TextStyle(
                     fontSize: 13,
-                    color: forestInk.withValues(alpha: 0.5),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -1271,13 +1166,25 @@ class _SettingsDropdownTile extends StatelessWidget {
             value: value,
             onChanged: onChanged,
             underline: const SizedBox(),
-            dropdownColor: linen,
-            style: TextStyle(color: forestInk, fontSize: 15, fontWeight: FontWeight.w500),
-            icon: Icon(Icons.keyboard_arrow_down_rounded, color: softSage, size: 22),
+            dropdownColor: colors.surface,
+            style: TextStyle(
+              color: colors.onSurface,
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+            ),
+            icon: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              color: colors.primary,
+              size: 22,
+            ),
             borderRadius: BorderRadius.circular(12),
-            items: items
-                .map((item) => DropdownMenuItem(value: item, child: Text(item)))
-                .toList(),
+            items:
+                items
+                    .map(
+                      (item) =>
+                          DropdownMenuItem(value: item, child: Text(item)),
+                    )
+                    .toList(),
           ),
         ],
       ),
@@ -1286,7 +1193,8 @@ class _SettingsDropdownTile extends StatelessWidget {
 }
 
 class DownloadPage extends StatefulWidget {
-  static const String APK_DOWNLOAD_URL = 'https://raw.githubusercontent.com/jezreelagapito2728/Wardrobe-App/main/releases/download/v1.0.0/app-debug.apk';
+  static const String APK_DOWNLOAD_URL =
+      'https://raw.githubusercontent.com/jezreelagapito2728/Wardrobe-App/main/releases/download/v1.0.0/app-debug.apk';
 
   const DownloadPage({super.key});
 
@@ -1294,7 +1202,8 @@ class DownloadPage extends StatefulWidget {
   State<DownloadPage> createState() => _DownloadPageState();
 }
 
-class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderStateMixin {
+class _DownloadPageState extends State<DownloadPage>
+    with SingleTickerProviderStateMixin {
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
   late Animation<Offset> _slideAnimation;
@@ -1312,7 +1221,9 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
     _slideAnimation = Tween<Offset>(
       begin: const Offset(0, 0.2),
       end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _animationController, curve: Curves.easeOutCubic));
+    ).animate(
+      CurvedAnimation(parent: _animationController, curve: Curves.easeOutCubic),
+    );
     _animationController.forward();
   }
 
@@ -1340,7 +1251,9 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
           children: [
             const Icon(Icons.error_outline, color: Colors.white, size: 20),
             const SizedBox(width: 10),
-            Expanded(child: Text(message, style: const TextStyle(fontSize: 14))),
+            Expanded(
+              child: Text(message, style: const TextStyle(fontSize: 14)),
+            ),
           ],
         ),
         backgroundColor: Colors.red.shade600,
@@ -1362,7 +1275,7 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
             child: CustomScrollView(
               slivers: [
                 // App Bar
-                SliverAppBar(
+                ModernSliverAppBar(
                   floating: true,
                   snap: true,
                   elevation: 0,
@@ -1372,14 +1285,12 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
                     icon: Icon(Icons.arrow_back_rounded, color: forestInk),
                     onPressed: () => Navigator.pop(context),
                   ),
-                  title: Text(
-                    'Download App',
-                    style: TextStyle(
-                      color: forestInk,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 22,
-                      letterSpacing: -0.3,
-                    ),
+                  title: 'Download App',
+                  titleStyle: TextStyle(
+                    color: forestInk,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 22,
+                    letterSpacing: -0.3,
                   ),
                   centerTitle: false,
                 ),
@@ -1448,15 +1359,11 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
               shape: BoxShape.circle,
               border: Border.all(color: linen.withValues(alpha: 0.3), width: 2),
             ),
-            child: Icon(
-              Icons.download_rounded,
-              size: 48,
-              color: linen,
-            ),
+            child: Icon(Icons.download_rounded, size: 48, color: linen),
           ),
           const SizedBox(height: 24),
           Text(
-            'Download Wardrobe AI',
+            'Download Porma',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 28,
@@ -1539,7 +1446,11 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.error_outline, size: 48, color: Colors.red.shade300),
+                        Icon(
+                          Icons.error_outline,
+                          size: 48,
+                          color: Colors.red.shade300,
+                        ),
                         const SizedBox(height: 12),
                         Text(
                           'Error generating QR code',
@@ -1576,16 +1487,15 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
           icon: Icon(Icons.cloud_download_rounded, size: 22),
           label: Text(
             'Download APK Directly',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-            ),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
           ),
           style: ElevatedButton.styleFrom(
             backgroundColor: forestInk,
             foregroundColor: linen,
             elevation: 0,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
           ),
         ),
       ),
@@ -1618,7 +1528,11 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
                   color: forestInk.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(Icons.info_outline_rounded, color: forestInk, size: 24),
+                child: Icon(
+                  Icons.info_outline_rounded,
+                  color: forestInk,
+                  size: 24,
+                ),
               ),
               const SizedBox(width: 12),
               Text(
@@ -1642,7 +1556,7 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
           ),
           _InstructionStep(
             number: '3',
-            text: 'Open Downloads and tap the Wardrobe AI.apk file',
+            text: 'Open Downloads and tap the Porma.apk file',
           ),
           _InstructionStep(
             number: '4',
@@ -1663,7 +1577,9 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
       decoration: BoxDecoration(
         color: const Color(0xFF2D6A4F).withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFF2D6A4F).withValues(alpha: 0.3)),
+        border: Border.all(
+          color: const Color(0xFF2D6A4F).withValues(alpha: 0.3),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1676,7 +1592,11 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
                   color: const Color(0xFF2D6A4F).withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(Icons.code_rounded, color: const Color(0xFF2D6A4F), size: 20),
+                child: Icon(
+                  Icons.code_rounded,
+                  color: const Color(0xFF2D6A4F),
+                  size: 20,
+                ),
               ),
               const SizedBox(width: 10),
               Text(
@@ -1692,7 +1612,7 @@ class _DownloadPageState extends State<DownloadPage> with SingleTickerProviderSt
           const SizedBox(height: 16),
           Text(
             '1. Build APK: flutter build apk --release\n\n'
-            '2. Upload to GitHub Releases, Firebase Storage, or your web server\n\n'
+            '2. Upload to GitHub Releases or your web server\n\n'
             '3. Replace the APK_DOWNLOAD_URL constant in this file with your URL',
             style: TextStyle(
               fontSize: 13,
@@ -1711,10 +1631,7 @@ class _InstructionStep extends StatelessWidget {
   final String number;
   final String text;
 
-  const _InstructionStep({
-    required this.number,
-    required this.text,
-  });
+  const _InstructionStep({required this.number, required this.text});
 
   @override
   Widget build(BuildContext context) {
@@ -1733,7 +1650,7 @@ class _InstructionStep extends StatelessWidget {
             child: Center(
               child: Text(
                 number,
-                style: const TextStyle(
+                style: TextStyle(
                   color: linen,
                   fontWeight: FontWeight.w700,
                   fontSize: 15,

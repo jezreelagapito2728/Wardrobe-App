@@ -3,12 +3,12 @@
     <!-- Plan page and weather: detect the device location -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
-    <!-- Saving to the "Wardrobe AI" album on Android 10 and older -->
+    <!-- Saving to the "Porma" album on Android 10 and older -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29"/>
 
     <application
-        android:label="Wardrobe AI"
+        android:label="Porma"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true">

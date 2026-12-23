@@ -2,11 +2,19 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:closet_mate/utils/wardrobe_categories.dart';
 import '../../utils/constants.dart';
 import '../services/item_image_analyzer.dart';
+import '../services/bg_remover.dart';
 import '../services/local_db.dart';
 import '../services/storage_service.dart';
+import '../services/wardrobe_ai_service.dart';
+import '../widgets/modern_app_bar.dart';
+import '../widgets/app_loading_screen.dart';
+import '../widgets/app_drawer.dart';
 import 'profile_tab.dart';
 import 'utility_pages.dart';
 
@@ -34,16 +42,7 @@ class _AddItemPageState extends State<AddItemPage> {
   final TextEditingController _colorController = TextEditingController();
   final TextEditingController _tagController = TextEditingController();
 
-  final Map<String, List<String>> _categoryMap = {
-    'Tops': ['T-shirt', 'Hoodie', 'Activewear', 'Other'],
-    'Bottoms': ['Skirts', 'Trouser', 'Shorts', 'Jeans', 'Activewear', 'Other'],
-    'Dresses': ['Dress', 'Gown', 'Other'],
-    'Outerwear': ['Coats', 'Jackets', 'Capes', 'Other'],
-    'Underwear & Nightwear': ['Underwear', 'Nightwear'],
-    'Accessories': ['Ties', 'Scarves', 'Gloves', 'Socks', 'Other'],
-    'Footwear': ['Flats', 'Sandals', 'Boots', 'Sport Shoes', 'Other'],
-    'Bag': ['Handbag', 'Backpack', 'Shoulder Bag', 'Crossbody', 'Clutch', 'Tote', 'Other'],
-  };
+  final Map<String, List<String>> _categoryMap = wardrobeCategoryOptions;
 
   String? _selectedMainCategory;
   String? _selectedSubCategory;
@@ -58,11 +57,13 @@ class _AddItemPageState extends State<AddItemPage> {
   String? _existingImagePath;
   bool _imageChanged = false;
   bool _isProcessingImage = false;
+  bool _isSaving = false;
   final ImagePicker _picker = ImagePicker();
 
   @override
   void initState() {
     super.initState();
+    appDarkMode.addListener(_onThemeModeChanged);
     _initializeImage();
     if (widget.existingItem != null) {
       _initializeExistingItem();
@@ -71,16 +72,26 @@ class _AddItemPageState extends State<AddItemPage> {
 
   @override
   void dispose() {
+    appDarkMode.removeListener(_onThemeModeChanged);
     _nameController.dispose();
     _colorController.dispose();
     _tagController.dispose();
     super.dispose();
   }
 
+  void _onThemeModeChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _initializeImage() {
     if (widget.existingItem != null &&
         widget.existingItem!['imagePath'] != null) {
       _existingImagePath = widget.existingItem!['imagePath'];
+      if (widget.isWeb) {
+        _currentImageBytes = StorageService.decodeLocalImage(
+          _existingImagePath!,
+        );
+      }
     }
 
     if (widget.imageFile != null || widget.imageBytes != null) {
@@ -92,9 +103,7 @@ class _AddItemPageState extends State<AddItemPage> {
 
   Future<void> _processInitialImage() async {
     try {
-      final bytes =
-          widget.imageBytes ??
-          await widget.imageFile!.readAsBytes();
+      final bytes = widget.imageBytes ?? await widget.imageFile!.readAsBytes();
       if (!mounted) return;
       setState(() {
         _currentImageBytes = widget.isWeb ? bytes : null;
@@ -114,47 +123,109 @@ class _AddItemPageState extends State<AddItemPage> {
     }
   }
 
-  Future<void> _autoFillMetadata(
-    Uint8List bytes, {
-    String? filePath,
-  }) async {
-    String? detectedColor;
-    ItemCategorySuggestion? detectedCategory;
-
+  Future<void> _autoFillMetadata(Uint8List bytes, {String? filePath}) async {
+    Uint8List? cutoutBytes;
     try {
-      detectedColor = await ItemImageAnalyzer.detectColor(bytes);
+      cutoutBytes = await BgRemover.processBytes(bytes);
     } catch (error, stackTrace) {
-      debugPrint('Could not detect the item color: $error\n$stackTrace');
+      debugPrint(
+        'Could not remove the item image background: $error\n$stackTrace',
+      );
     }
 
+    WardrobeItemAnalysis? aiAnalysis;
+    Object? aiAnalysisError;
     try {
-      detectedCategory = await ItemImageAnalyzer.detectCategory(filePath);
+      aiAnalysis = await WardrobeAiService.analyzeItemImage(
+        cutoutBytes ?? bytes,
+      );
     } catch (error, stackTrace) {
-      debugPrint('Could not detect the item category: $error\n$stackTrace');
+      aiAnalysisError = error;
+      debugPrint('Could not detect item details with AI: $error\n$stackTrace');
+    }
+
+    ItemCategorySuggestion? localCategory;
+    String? localColor;
+    if (aiAnalysis == null) {
+      try {
+        localCategory = await ItemImageAnalyzer.detectCategory(filePath);
+      } catch (error, stackTrace) {
+        debugPrint('Could not detect the item category: $error\n$stackTrace');
+      }
+    }
+    if (aiAnalysis == null || aiAnalysis.colors.isEmpty) {
+      try {
+        localColor = await ItemImageAnalyzer.detectColor(cutoutBytes ?? bytes);
+      } catch (error, stackTrace) {
+        debugPrint('Could not detect the item color: $error\n$stackTrace');
+      }
+    }
+
+    String? cutoutPath;
+    if (cutoutBytes != null && !widget.isWeb) {
+      try {
+        final directory = await getApplicationDocumentsDirectory();
+        cutoutPath = p.join(
+          directory.path,
+          'item_cutout_${DateTime.now().millisecondsSinceEpoch}.png',
+        );
+        await File(cutoutPath).writeAsBytes(cutoutBytes);
+      } catch (error, stackTrace) {
+        debugPrint(
+          'Could not save the background-removed image: $error\n$stackTrace',
+        );
+        cutoutPath = null;
+      }
     }
 
     if (!mounted) return;
     setState(() {
-      if (detectedColor != null && _colors.isEmpty) {
-        _colors.add(detectedColor);
+      if (_nameController.text.trim().isEmpty &&
+          aiAnalysis?.itemName.isNotEmpty == true) {
+        _nameController.text = aiAnalysis!.itemName;
       }
-      if (detectedCategory != null && _selectedMainCategory == null) {
-        _selectedMainCategory = detectedCategory.mainCategory;
-        _selectedSubCategory = detectedCategory.category;
+      if (_colors.isEmpty) {
+        _colors.addAll(aiAnalysis?.colors ?? []);
+        if (_colors.isEmpty && localColor != null) _colors.add(localColor);
+      }
+      if (_selectedMainCategory == null) {
+        _selectedMainCategory =
+            aiAnalysis?.mainCategory ?? localCategory?.mainCategory;
+        _selectedSubCategory =
+            aiAnalysis?.subCategory ?? localCategory?.category;
+      }
+      if (cutoutBytes != null && widget.isWeb) {
+        _currentImageBytes = cutoutBytes;
+        _currentImageFile = null;
+      } else if (cutoutPath != null) {
+        _currentImageFile = File(cutoutPath);
+        _currentImageBytes = null;
       }
       _isProcessingImage = false;
     });
 
-    if (detectedCategory == null) {
-      _showInfoSnackbar(
-        detectedColor == null
-            ? 'Could not detect item details automatically. Enter them manually.'
-            : 'Color detected. Please select the item category.',
+    final notices = <String>[];
+    if (aiAnalysisError != null) {
+      notices.add(
+        'AI could not label this photo. Review or enter the details manually.',
+      );
+    }
+    if (cutoutBytes == null || (!widget.isWeb && cutoutPath == null)) {
+      notices.add('Background removal failed; the original photo was kept.');
+    }
+    if (notices.isNotEmpty) {
+      _showInfoSnackbar(notices.join(' '));
+    } else if (aiAnalysis != null) {
+      final colors =
+          aiAnalysis.colors.isNotEmpty
+              ? aiAnalysis.colors.join(', ')
+              : localColor ?? 'not sure';
+      _showSuccessSnackbar(
+        'Detected ${aiAnalysis.subCategory} and $colors. Review the suggestions.',
       );
     } else {
-      final colorText = detectedColor == null ? '' : '$detectedColor, ';
-      _showSuccessSnackbar(
-        'Detected $colorText${detectedCategory.category}. Review the suggestions.',
+      _showInfoSnackbar(
+        'AI labeling is unavailable. Review or enter the details manually.',
       );
     }
   }
@@ -190,8 +261,8 @@ class _AddItemPageState extends State<AddItemPage> {
       backgroundColor: Colors.transparent,
       builder: (context) {
         return Container(
-          decoration: const BoxDecoration(
-            color: Colors.white,
+          decoration: BoxDecoration(
+            color: linen,
             borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
           ),
           child: Column(
@@ -225,7 +296,10 @@ class _AddItemPageState extends State<AddItemPage> {
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.photo_library, color: Color(0xFF6E5A3F)),
+                leading: const Icon(
+                  Icons.photo_library,
+                  color: Color(0xFF6E5A3F),
+                ),
                 title: const Text('Gallery'),
                 subtitle: const Text('Keep the original photo'),
                 onTap: () {
@@ -284,14 +358,17 @@ class _AddItemPageState extends State<AddItemPage> {
     // No image yet — if we have bytes (web), save to a temp file first
     if (fileToEdit == null && _currentImageBytes != null) {
       final dir = await getApplicationDocumentsDirectory();
-      final tmpPath = '${dir.path}/tmp_manual_${DateTime.now().millisecondsSinceEpoch}.png';
+      final tmpPath =
+          '${dir.path}/tmp_manual_${DateTime.now().millisecondsSinceEpoch}.png';
       await File(tmpPath).writeAsBytes(_currentImageBytes!);
       fileToEdit = File(tmpPath);
     }
 
     // Still no image — ask user to pick one from gallery first
     if (fileToEdit == null) {
-      _showErrorSnackbar('Please add an image first before using the manual remover.');
+      _showErrorSnackbar(
+        'Please add an image first before using the manual remover.',
+      );
       return;
     }
 
@@ -339,7 +416,9 @@ class _AddItemPageState extends State<AddItemPage> {
         filePath: widget.isWeb ? null : image.path,
       );
     } catch (error, stackTrace) {
-      debugPrint('Could not process the selected item image: $error\n$stackTrace');
+      debugPrint(
+        'Could not process the selected item image: $error\n$stackTrace',
+      );
       if (mounted) {
         setState(() => _isProcessingImage = false);
         _showErrorSnackbar('Could not read or analyze the selected image.');
@@ -373,7 +452,9 @@ class _AddItemPageState extends State<AddItemPage> {
   void _addTag(String tag) {
     final trimmedTag = tag.trim();
     if (trimmedTag.isNotEmpty &&
-        !_tags.any((existing) => existing.toLowerCase() == trimmedTag.toLowerCase())) {
+        !_tags.any(
+          (existing) => existing.toLowerCase() == trimmedTag.toLowerCase(),
+        )) {
       setState(() => _tags.add(trimmedTag));
       _tagController.clear();
     }
@@ -402,6 +483,9 @@ class _AddItemPageState extends State<AddItemPage> {
       return;
     }
 
+    if (!mounted) return;
+    setState(() => _isSaving = true);
+
     final itemData = <String, dynamic>{
       'mainCategory': _selectedMainCategory ?? '',
       'category': _selectedSubCategory ?? '',
@@ -414,12 +498,18 @@ class _AddItemPageState extends State<AddItemPage> {
       'datePurchased': '',
     };
 
-    // Handle image path
+    // Keep web uploads in the browser's local database as image bytes.
     if (_imageChanged) {
-      if (_currentImageFile != null) {
+      if (widget.isWeb && _currentImageBytes != null) {
+        itemData['imagePath'] = StorageService.encodeLocalImage(
+          _currentImageBytes!,
+        );
+      } else if (_currentImageFile != null) {
         itemData['imagePath'] = _currentImageFile!.path;
       } else if (_currentImageBytes != null) {
-        itemData['imagePath'] = '';
+        itemData['imagePath'] = StorageService.encodeLocalImage(
+          _currentImageBytes!,
+        );
       } else {
         itemData['imagePath'] = '';
       }
@@ -432,15 +522,13 @@ class _AddItemPageState extends State<AddItemPage> {
       itemData['imagePath'] = '';
     }
 
-    String? gallerySaveError;
     try {
       // Move a new photo out of the temporary cache so it does not disappear.
       final path = itemData['imagePath']?.toString() ?? '';
       final isNewPhoto = _imageChanged || widget.existingItem == null;
       if (!widget.isWeb && isNewPhoto && path.isNotEmpty) {
         final saved = await StorageService.saveImage(File(path));
-        itemData['imagePath'] = saved.file.path;
-        gallerySaveError = saved.galleryResult.error;
+        itemData['imagePath'] = saved.path;
       }
 
       final db = DBHelper.instance;
@@ -450,15 +538,11 @@ class _AddItemPageState extends State<AddItemPage> {
         await db.updateItem(itemData);
         wardrobeRefresh.value++;
 
-        if (mounted && gallerySaveError != null) {
-          _showInfoSnackbar(
-            'Item updated, but its photo was not saved to your phone gallery: $gallerySaveError',
-          );
-        } else if (mounted) {
+        if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
+            SnackBar(
               content: Text('Item updated successfully!'),
-              backgroundColor: Colors.green,
+              backgroundColor: successGreen,
             ),
           );
         }
@@ -474,14 +558,7 @@ class _AddItemPageState extends State<AddItemPage> {
         }
 
         wardrobeRefresh.value++;
-        if (gallerySaveError == null) {
-          _showSuccessSnackbar('Item saved successfully!');
-        } else {
-          _showInfoSnackbar(
-            'Item saved, but its photo was not saved to your phone gallery: $gallerySaveError',
-          );
-        }
-        await Future.delayed(const Duration(milliseconds: 800));
+        _showSuccessSnackbar('Item saved successfully!');
 
         if (!mounted) return;
         // Go back and tell the caller an item was saved (so the profile reloads)
@@ -490,6 +567,8 @@ class _AddItemPageState extends State<AddItemPage> {
     } catch (e) {
       debugPrint('Error saving item: $e');
       _showErrorSnackbar('Error saving item: ${e.toString()}');
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
@@ -503,7 +582,7 @@ class _AddItemPageState extends State<AddItemPage> {
             Expanded(child: Text(message)),
           ],
         ),
-        backgroundColor: Colors.red,
+        backgroundColor: errorRed,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
@@ -520,7 +599,7 @@ class _AddItemPageState extends State<AddItemPage> {
             Text(message),
           ],
         ),
-        backgroundColor: Colors.green,
+        backgroundColor: successGreen,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
@@ -539,24 +618,25 @@ class _AddItemPageState extends State<AddItemPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Replace the frozen/blank screen with a branded loading animation while
+    // the selected image is being analyzed (background removal + AI metadata)
+    // and while the item is being saved.
+    if (_isProcessingImage || _isSaving) {
+      return AppLoadingScreen(
+        message: _isSaving ? 'Saving your item…' : 'Analyzing your item…',
+      );
+    }
+
     return Scaffold(
-      backgroundColor: Color(0xFFF4EAE0),
-      appBar: AppBar(
-        title: Text(
-          widget.existingItem != null ? 'Edit Item' : 'Add New Item',
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-          ),
-        ),
+      backgroundColor: linen,
+      appBar: ModernAppBar(
+        title: widget.existingItem != null ? 'Edit Item' : 'Add New Item',
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
+          tooltip: 'Back',
+          icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => Navigator.pop(context),
         ),
         centerTitle: true,
-        backgroundColor: Color(0xFF4F2D20),
-        elevation: 0,
-        scrolledUnderElevation: 0,
       ),
       body: SingleChildScrollView(
         child: Column(
@@ -564,7 +644,7 @@ class _AddItemPageState extends State<AddItemPage> {
             // ── Image Section ──────────────────────────────────────────────
             Container(
               width: double.infinity,
-              color: Colors.white,
+              color: linen,
               padding: const EdgeInsets.all(24),
               child: Column(
                 children: [
@@ -596,7 +676,9 @@ class _AddItemPageState extends State<AddItemPage> {
                                   borderRadius: BorderRadius.circular(20),
                                   boxShadow: [
                                     BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.2),
+                                      color: Colors.black.withValues(
+                                        alpha: 0.2,
+                                      ),
                                       blurRadius: 4,
                                       offset: const Offset(0, 2),
                                     ),
@@ -623,6 +705,15 @@ class _AddItemPageState extends State<AddItemPage> {
                       color: Colors.grey[600],
                     ),
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Groq AI uses this photo to suggest a name, category, and colors.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: forestInk.withValues(alpha: 0.6),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -632,8 +723,8 @@ class _AddItemPageState extends State<AddItemPage> {
             // ── Form Section ───────────────────────────────────────────────
             Container(
               width: double.infinity,
-              decoration: const BoxDecoration(
-                color: Colors.white,
+              decoration: BoxDecoration(
+                color: linen,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
               ),
               padding: const EdgeInsets.all(24),
@@ -661,12 +752,13 @@ class _AddItemPageState extends State<AddItemPage> {
                     label: 'Main Category',
                     hint: 'Select main category',
                     icon: Icons.folder,
-                    items: _categoryMap.keys.map((mainCat) {
-                      return DropdownMenuItem(
-                        value: mainCat,
-                        child: Text(mainCat),
-                      );
-                    }).toList(),
+                    items:
+                        _categoryMap.keys.map((mainCat) {
+                          return DropdownMenuItem(
+                            value: mainCat,
+                            child: Text(mainCat),
+                          );
+                        }).toList(),
                     onChanged: (value) {
                       setState(() {
                         _selectedMainCategory = value;
@@ -683,14 +775,16 @@ class _AddItemPageState extends State<AddItemPage> {
                       label: 'Sub Category',
                       hint: 'Select sub category',
                       icon: Icons.folder_open,
-                      items: _categoryMap[_selectedMainCategory]!.map((sub) {
-                        return DropdownMenuItem(
-                          value: sub,
-                          child: Text(sub),
-                        );
-                      }).toList(),
-                      onChanged: (value) =>
-                          setState(() => _selectedSubCategory = value),
+                      items:
+                          _categoryMap[_selectedMainCategory]!.map((sub) {
+                            return DropdownMenuItem(
+                              value: sub,
+                              child: Text(sub),
+                            );
+                          }).toList(),
+                      onChanged:
+                          (value) =>
+                              setState(() => _selectedSubCategory = value),
                     ),
                   ],
 
@@ -732,14 +826,15 @@ class _AddItemPageState extends State<AddItemPage> {
                     label: 'Season',
                     hint: 'Select a season',
                     icon: Icons.calendar_month_outlined,
-                    items: _seasons.map((season) {
-                      return DropdownMenuItem(
-                        value: season,
-                        child: Text(season),
-                      );
-                    }).toList(),
-                    onChanged: (value) =>
-                        setState(() => _selectedSeason = value),
+                    items:
+                        _seasons.map((season) {
+                          return DropdownMenuItem(
+                            value: season,
+                            child: Text(season),
+                          );
+                        }).toList(),
+                    onChanged:
+                        (value) => setState(() => _selectedSeason = value),
                   ),
 
                   const SizedBox(height: 40),
@@ -757,15 +852,15 @@ class _AddItemPageState extends State<AddItemPage> {
 
   Widget _buildImagePreview() {
     if (_isProcessingImage) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            CircularProgressIndicator(color: Color(0xFF6E5A3F)),
-            SizedBox(height: 10),
+            CircularProgressIndicator(color: forestInk),
+            const SizedBox(height: 10),
             Text(
-              'Analyzing item…',
-              style: TextStyle(color: Colors.grey, fontSize: 12),
+              'Analyzing item and removing background…',
+              style: TextStyle(color: forestInk, fontSize: 12),
             ),
           ],
         ),
@@ -775,32 +870,34 @@ class _AddItemPageState extends State<AddItemPage> {
       return SizedBox.expand(
         child: Image.file(_currentImageFile!, fit: BoxFit.contain),
       );
-    } else if (_currentImageBytes != null) {
+    }
+    if (_currentImageBytes != null) {
       return SizedBox.expand(
         child: Image.memory(_currentImageBytes!, fit: BoxFit.contain),
       );
-    } else if (_existingImagePath != null && _existingImagePath!.isNotEmpty) {
-      return SizedBox.expand(
-        child: Image.file(File(_existingImagePath!), fit: BoxFit.contain),
-      );
-    } else {
-      return const Center(
-        child: Icon(Icons.add_a_photo, size: 64, color: Colors.grey),
-      );
     }
+    if (_existingImagePath != null && _existingImagePath!.isNotEmpty) {
+      final provider = StorageService.imageProviderForPath(_existingImagePath!);
+      if (provider != null) {
+        return SizedBox.expand(
+          child: Image(image: provider, fit: BoxFit.contain),
+        );
+      }
+    }
+    return Center(child: Icon(Icons.add_a_photo, size: 64, color: forestInk));
   }
 
   Widget _buildSectionTitle(String title, IconData icon) {
     return Row(
       children: [
-        Icon(icon, color: Color(0xFF6E5A3F), size: 24),
+        Icon(icon, color: forestInk, size: 24),
         const SizedBox(width: 12),
         Text(
           title,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
-            color: Colors.black87,
+            color: forestInk,
           ),
         ),
       ],
@@ -827,23 +924,23 @@ class _AddItemPageState extends State<AddItemPage> {
           keyboardType: keyboardType,
           decoration: InputDecoration(
             hintText: hint,
-            prefixIcon: Icon(icon, color: Color(0xFF6E5A3F)),
+            prefixIcon: Icon(icon, color: forestInk),
             suffixIcon: suffixIcon != null ? Icon(suffixIcon) : null,
             prefixText: prefix,
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: BorderSide(color: Colors.grey[300]!),
+              borderSide: BorderSide(color: softSage.withValues(alpha: 0.35)),
             ),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: BorderSide(color: Colors.grey[300]!),
+              borderSide: BorderSide(color: softSage.withValues(alpha: 0.35)),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: const BorderSide(color: Color(0xFF6E5A3F), width: 2),
+              borderSide: BorderSide(color: forestInk, width: 2),
             ),
             filled: true,
-            fillColor: Colors.grey[50],
+            fillColor: linen,
             contentPadding: const EdgeInsets.all(16),
           ),
         ),
@@ -869,21 +966,21 @@ class _AddItemPageState extends State<AddItemPage> {
           initialValue: value,
           decoration: InputDecoration(
             hintText: hint,
-            prefixIcon: Icon(icon, color: Color(0xFF6E5A3F)),
+            prefixIcon: Icon(icon, color: forestInk),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: BorderSide(color: Colors.grey[300]!),
+              borderSide: BorderSide(color: softSage.withValues(alpha: 0.35)),
             ),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: BorderSide(color: Colors.grey[300]!),
+              borderSide: BorderSide(color: softSage.withValues(alpha: 0.35)),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: const BorderSide(color: Color(0xFF6E5A3F), width: 2),
+              borderSide: BorderSide(color: forestInk, width: 2),
             ),
             filled: true,
-            fillColor: Colors.grey[50],
+            fillColor: linen,
             contentPadding: const EdgeInsets.all(16),
           ),
           items: items,
@@ -909,25 +1006,25 @@ class _AddItemPageState extends State<AddItemPage> {
           controller: controller,
           decoration: InputDecoration(
             hintText: hint,
-            prefixIcon: Icon(icon, color: Color(0xFF6E5A3F)),
+            prefixIcon: Icon(icon, color: forestInk),
             suffixIcon: IconButton(
-              icon: const Icon(Icons.add, color: Color(0xFF6E5A3F)),
+              icon: Icon(Icons.add, color: forestInk),
               onPressed: () => onSubmitted(controller.text),
             ),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: BorderSide(color: Colors.grey[300]!),
+              borderSide: BorderSide(color: softSage.withValues(alpha: 0.35)),
             ),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: BorderSide(color: Colors.grey[300]!),
+              borderSide: BorderSide(color: softSage.withValues(alpha: 0.35)),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
-              borderSide: const BorderSide(color: Color(0xFF6E5A3F), width: 2),
+              borderSide: BorderSide(color: forestInk, width: 2),
             ),
             filled: true,
-            fillColor: Colors.grey[50],
+            fillColor: linen,
             contentPadding: const EdgeInsets.all(16),
           ),
           onFieldSubmitted: onSubmitted,
@@ -947,44 +1044,45 @@ class _AddItemPageState extends State<AddItemPage> {
         Wrap(
           spacing: 8,
           runSpacing: 8,
-          children: items
-              .map(
-                (item) => Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Color(0xFF6E5A3F).withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: Color(0xFF6E5A3F).withValues(alpha: 0.3),
+          children:
+              items
+                  .map(
+                    (item) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Color(0xFF6E5A3F).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: Color(0xFF6E5A3F).withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            item,
+                            style: TextStyle(
+                              color: Color(0xFF6E5A3F),
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          GestureDetector(
+                            onTap: () => setState(() => onRemove(item)),
+                            child: Icon(
+                              Icons.close,
+                              size: 16,
+                              color: Color(0xFF6E5A3F),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        item,
-                        style: TextStyle(
-                          color: Color(0xFF6E5A3F),
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      GestureDetector(
-                        onTap: () => setState(() => onRemove(item)),
-                        child: Icon(
-                          Icons.close,
-                          size: 16,
-                          color: Color(0xFF6E5A3F),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-              .toList(),
+                  )
+                  .toList(),
         ),
         const SizedBox(height: 16),
       ],
@@ -995,19 +1093,20 @@ class _AddItemPageState extends State<AddItemPage> {
     return RichText(
       text: TextSpan(
         text: text,
-        style: const TextStyle(
+        style: TextStyle(
           fontWeight: FontWeight.w600,
           fontSize: 16,
-          color: Colors.black87,
+          color: forestInk,
         ),
-        children: required
-            ? [
-                const TextSpan(
-                  text: ' *',
-                  style: TextStyle(color: Colors.red),
-                ),
-              ]
-            : null,
+        children:
+            required
+                ? [
+                  const TextSpan(
+                    text: ' *',
+                    style: TextStyle(color: errorRed),
+                  ),
+                ]
+                : null,
       ),
     );
   }
@@ -1023,14 +1122,14 @@ class _AddItemPageState extends State<AddItemPage> {
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
               ),
-              side: const BorderSide(color: Colors.grey),
+              side: BorderSide(color: softSage),
             ),
-            child: const Text(
+            child: Text(
               'Cancel',
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
-                color: Colors.grey,
+                color: forestInk,
               ),
             ),
           ),
@@ -1041,22 +1140,22 @@ class _AddItemPageState extends State<AddItemPage> {
           child: Container(
             height: 56,
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF6E5A3F), Colors.orange],
+              gradient: LinearGradient(
+                colors: [forestInk, forestInk],
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
               ),
               borderRadius: BorderRadius.circular(16),
               boxShadow: [
                 BoxShadow(
-                  color: Color(0xFF6E5A3F).withValues(alpha: 0.3),
+                  color: forestInk.withValues(alpha: 0.3),
                   blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
               ],
             ),
             child: ElevatedButton(
-              onPressed: _isProcessingImage ? null : _saveItem,
+              onPressed: _isProcessingImage || _isSaving ? null : _saveItem,
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.transparent,
                 shadowColor: Colors.transparent,
@@ -1067,14 +1166,28 @@ class _AddItemPageState extends State<AddItemPage> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.save, color: Colors.white),
+                  if (_isSaving)
+                    SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: linen,
+                      ),
+                    )
+                  else
+                    Icon(Icons.save, color: linen),
                   const SizedBox(width: 8),
                   Text(
-                    widget.existingItem != null ? 'Update Item' : 'Save Item',
-                    style: const TextStyle(
+                    _isSaving
+                        ? 'Saving…'
+                        : (widget.existingItem != null
+                            ? 'Update Item'
+                            : 'Save Item'),
+                    style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
-                      color: Colors.white,
+                      color: linen,
                     ),
                   ),
                 ],
@@ -1129,15 +1242,16 @@ class ItemDetailPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Color(0xFFF4EAE0),
+      backgroundColor: linen,
+      drawer: const AppDrawer(),
       body: CustomScrollView(
         slivers: [
           // Custom App Bar with Image
           SliverAppBar(
             expandedHeight: 600,
             pinned: true,
-            backgroundColor: Color(0xFF4F2D20),
-            foregroundColor: Colors.white,
+            backgroundColor: forestInk,
+            foregroundColor: linen,
             elevation: 0,
             flexibleSpace: FlexibleSpaceBar(
               background: Container(
@@ -1155,9 +1269,9 @@ class ItemDetailPage extends StatelessWidget {
               Container(
                 margin: const EdgeInsets.only(right: 16),
                 child: CircleAvatar(
-                  backgroundColor: Colors.white.withValues(alpha: 0.9),
+                  backgroundColor: linen.withValues(alpha: 0.9),
                   child: IconButton(
-                    icon: const Icon(Icons.edit, color: Color(0xff1c1c1c)),
+                    icon: Icon(Icons.edit, color: forestInk),
                     onPressed: () => _navigateToEdit(context),
                   ),
                 ),
@@ -1168,8 +1282,8 @@ class ItemDetailPage extends StatelessWidget {
           // Content Section
           SliverToBoxAdapter(
             child: Container(
-              decoration: const BoxDecoration(
-                color: Colors.white,
+              decoration: BoxDecoration(
+                color: linen,
                 borderRadius: BorderRadius.only(
                   topLeft: Radius.circular(24),
                   topRight: Radius.circular(24),
@@ -1212,6 +1326,9 @@ class ItemDetailPage extends StatelessWidget {
   }
 
   Widget _buildImageSection() {
+    final imagePath = item['imagePath']?.toString() ?? '';
+    final storedImage = StorageService.imageProviderForPath(imagePath);
+
     return Container(
       width: double.infinity,
       height: 300,
@@ -1228,17 +1345,21 @@ class ItemDetailPage extends StatelessWidget {
           bottomRight: Radius.circular(24),
         ),
         child:
-            isWeb
-                ? imageBytes != null
-                    ? Image.memory(
-                      imageBytes!,
-                      fit: BoxFit.contain,
-                      width: double.infinity,
-                    )
-                    : _buildPlaceholderImage()
+            imageBytes != null
+                ? Image.memory(
+                  imageBytes!,
+                  fit: BoxFit.contain,
+                  width: double.infinity,
+                )
                 : imageFile != null
                 ? Image.file(
                   imageFile!,
+                  fit: BoxFit.contain,
+                  width: double.infinity,
+                )
+                : storedImage != null
+                ? Image(
+                  image: storedImage,
                   fit: BoxFit.contain,
                   width: double.infinity,
                 )
@@ -1249,9 +1370,9 @@ class ItemDetailPage extends StatelessWidget {
 
   Widget _buildPlaceholderImage() {
     return Container(
-      color: Colors.grey[200],
-      child: const Center(
-        child: Icon(Icons.image_outlined, size: 80, color: Colors.grey),
+      color: linen,
+      child: Center(
+        child: Icon(Icons.image_outlined, size: 80, color: forestInk),
       ),
     );
   }
@@ -1265,10 +1386,10 @@ class ItemDetailPage extends StatelessWidget {
             Expanded(
               child: Text(
                 item['brand'] ?? 'Unknown Brand',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.bold,
-                  color: Colors.black87,
+                  color: forestInk,
                 ),
               ),
             ),
@@ -1279,17 +1400,17 @@ class ItemDetailPage extends StatelessWidget {
           '${item['mainCategory'] ?? ''} • ${item['category'] ?? ''}',
           style: TextStyle(
             fontSize: 16,
-            color: Colors.grey[600],
+            color: forestInk,
             fontWeight: FontWeight.w500,
           ),
         ),
         const SizedBox(height: 12),
         Text(
           'RM ${item['price'] ?? '0'}',
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 32,
             fontWeight: FontWeight.bold,
-            color: Color(0xff1c1c1c),
+            color: forestInk,
           ),
         ),
       ],
@@ -1309,14 +1430,14 @@ class ItemDetailPage extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(Icons.palette, size: 20, color: Colors.grey[600]),
+            Icon(Icons.palette, size: 20, color: forestInk),
             const SizedBox(width: 8),
             Text(
               'Colors',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
-                color: Colors.grey[800],
+                color: forestInk,
               ),
             ),
           ],
@@ -1334,14 +1455,14 @@ class ItemDetailPage extends StatelessWidget {
                         vertical: 8,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.indigo[50],
+                        color: linen,
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.indigo[200]!),
+                        border: Border.all(color: softSage),
                       ),
                       child: Text(
                         color,
                         style: TextStyle(
-                          color: Colors.indigo[700],
+                          color: forestInk,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -1367,14 +1488,14 @@ class ItemDetailPage extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(Icons.local_offer, size: 20, color: Colors.grey[600]),
+            Icon(Icons.local_offer, size: 20, color: forestInk),
             const SizedBox(width: 8),
             Text(
               'Tags',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
-                color: Colors.grey[800],
+                color: forestInk,
               ),
             ),
           ],
@@ -1392,19 +1513,19 @@ class ItemDetailPage extends StatelessWidget {
                         vertical: 8,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.teal[50],
+                        color: linen,
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.teal[200]!),
+                        border: Border.all(color: softSage),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.tag, size: 14, color: Colors.teal[600]),
+                          Icon(Icons.tag, size: 14, color: forestInk),
                           const SizedBox(width: 4),
                           Text(
                             tag,
                             style: TextStyle(
-                              color: Colors.teal[700],
+                              color: forestInk,
                               fontWeight: FontWeight.w500,
                             ),
                           ),
@@ -1424,14 +1545,14 @@ class ItemDetailPage extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 24),
       child: Row(
         children: [
-          Icon(Icons.calendar_month_outlined, size: 20, color: Colors.grey[600]),
+          Icon(Icons.calendar_month_outlined, size: 20, color: forestInk),
           const SizedBox(width: 8),
           Text(
             'Season',
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.bold,
-              color: Colors.grey[800],
+              color: forestInk,
             ),
           ),
           const SizedBox(width: 12),
@@ -1492,15 +1613,15 @@ class ItemDetailPage extends StatelessWidget {
       height: 56,
       margin: const EdgeInsets.only(top: 12),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Colors.red, Colors.redAccent],
+        gradient: LinearGradient(
+          colors: [errorRed, errorRed.withValues(alpha: 0.85)],
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
         ),
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.red.withValues(alpha: 0.15),
+            color: errorRed.withValues(alpha: 0.15),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),
@@ -1543,7 +1664,7 @@ class ItemDetailPage extends StatelessWidget {
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.red,
+                  backgroundColor: errorRed,
                   foregroundColor: Colors.white,
                 ),
                 onPressed: () => Navigator.pop(context, true),
@@ -1565,7 +1686,7 @@ class ItemDetailPage extends StatelessWidget {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text('Item deleted successfully'),
-              backgroundColor: Colors.red,
+              backgroundColor: errorRed,
             ),
           );
         }
@@ -1574,7 +1695,7 @@ class ItemDetailPage extends StatelessWidget {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('Failed to delete item: $e'),
-              backgroundColor: Colors.red,
+              backgroundColor: errorRed,
             ),
           );
         }
@@ -1614,19 +1735,30 @@ class _GalleryPageState extends State<GalleryPage> {
   String _folder = _allFolder;
   bool _loading = true;
   bool _savingAll = false;
+  bool _isImporting = false;
+  int _importProgress = 0;
+  int _importTotal = 0;
   int _saveProgress = 0;
+  int _saveTotal = 0;
+  final ImagePicker _picker = ImagePicker();
 
   @override
   void initState() {
     super.initState();
+    appDarkMode.addListener(_onThemeModeChanged);
     wardrobeRefresh.addListener(_load);
     _load();
   }
 
   @override
   void dispose() {
+    appDarkMode.removeListener(_onThemeModeChanged);
     wardrobeRefresh.removeListener(_load);
     super.dispose();
+  }
+
+  void _onThemeModeChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _load() async {
@@ -1648,48 +1780,238 @@ class _GalleryPageState extends State<GalleryPage> {
 
   /// One folder per category that has photos.
   List<String> get _folders {
-    final categories = _items
-        .map((i) => i['mainCategory']?.toString() ?? '')
-        .where((c) => c.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
+    final categories =
+        _items
+            .map((i) => i['mainCategory']?.toString() ?? '')
+            .where((c) => c.isNotEmpty)
+            .toSet()
+            .toList()
+          ..sort();
     return [_allFolder, ...categories];
   }
 
   Future<void> _openItem(Map<String, dynamic> item) async {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => ItemDetailPage(item: item)),
+      MaterialPageRoute(
+        builder: (_) => ItemDetailPage(item: item, isWeb: kIsWeb),
+      ),
     );
     wardrobeRefresh.value++;
   }
 
+  Future<void> _showImportOptions() async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder:
+          (sheetContext) => SafeArea(
+            child: Container(
+              margin: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: weatherSurface,
+                borderRadius: BorderRadius.circular(24),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.image_outlined),
+                    title: const Text('Select one image'),
+                    onTap: () => Navigator.pop(sheetContext, 'single'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.photo_library_outlined),
+                    title: const Text('Select multiple images'),
+                    onTap: () => Navigator.pop(sheetContext, 'multiple'),
+                  ),
+                  if (!kIsWeb)
+                    ListTile(
+                      leading: const Icon(Icons.folder_open_rounded),
+                      title: const Text('Select a folder'),
+                      subtitle: const Text(
+                        'Label each photo as a wardrobe item',
+                      ),
+                      onTap: () => Navigator.pop(sheetContext, 'folder'),
+                    ),
+                ],
+              ),
+            ),
+          ),
+    );
+
+    if (!mounted) return;
+    if (action == 'single') {
+      await _pickSingleImage();
+    } else if (action == 'multiple') {
+      await _pickMultipleImages();
+    } else if (action == 'folder') {
+      await _pickFolder();
+    }
+  }
+
+  Future<void> _pickSingleImage() async {
+    try {
+      final image = await _picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 85,
+      );
+      if (image != null) await _labelImages([image]);
+    } catch (error, stackTrace) {
+      _showImportError(error, stackTrace);
+    }
+  }
+
+  Future<void> _pickMultipleImages() async {
+    try {
+      final images = await _picker.pickMultiImage(
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 85,
+      );
+      await _labelImages(images);
+    } catch (error, stackTrace) {
+      _showImportError(error, stackTrace);
+    }
+  }
+
+  Future<void> _pickFolder() async {
+    try {
+      final path = await FilePicker.getDirectoryPath(
+        dialogTitle: 'Choose a folder of clothing photos',
+      );
+      if (path == null) return;
+      final directory = Directory(path);
+      if (!await directory.exists()) {
+        throw StateError('The selected folder could not be opened.');
+      }
+
+      final images = <XFile>[];
+      await for (final entity in directory.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is File && _isSupportedPhoto(entity.path)) {
+          images.add(XFile(entity.path));
+        }
+      }
+      images.sort((a, b) => a.path.compareTo(b.path));
+      if (images.isEmpty) {
+        _showGalleryMessage('No supported images were found in that folder.');
+        return;
+      }
+      await _labelImages(images);
+    } catch (error, stackTrace) {
+      _showImportError(error, stackTrace);
+    }
+  }
+
+  bool _isSupportedPhoto(String path) {
+    return const {
+      '.jpg',
+      '.jpeg',
+      '.png',
+      '.webp',
+      '.gif',
+      '.bmp',
+    }.contains(p.extension(path).toLowerCase());
+  }
+
+  Future<void> _labelImages(List<XFile> images) async {
+    if (images.isEmpty || _isImporting) return;
+    _importTotal = images.length;
+    _importProgress = 0;
+    setState(() => _isImporting = true);
+    var savedCount = 0;
+    Object? importError;
+
+    try {
+      for (var i = 0; i < images.length; i++) {
+        if (!mounted) break;
+        final image = images[i];
+        _importProgress = i + 1;
+        if (mounted) setState(() {});
+        final bytes = kIsWeb ? await image.readAsBytes() : null;
+        final saved = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder:
+                (_) => AddItemPage(
+                  imageFile: kIsWeb ? null : File(image.path),
+                  imageBytes: bytes,
+                  isWeb: kIsWeb,
+                ),
+          ),
+        );
+        if (saved != true) break;
+        savedCount++;
+      }
+    } catch (error, stackTrace) {
+      importError = error;
+      debugPrint('Could not import selected wardrobe photos: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _isImporting = false;
+      _importProgress = 0;
+      _importTotal = 0;
+    });
+    if (savedCount > 0) {
+      await _load();
+      if (!mounted) return;
+      _showGalleryMessage(
+        '$savedCount ${savedCount == 1 ? 'item' : 'items'} added to your wardrobe.',
+      );
+    }
+    if (importError != null && mounted) {
+      _showGalleryMessage(
+        'Some photos could not be imported. Review the error and try again.',
+        isError: true,
+      );
+    }
+  }
+
+  void _showImportError(Object error, StackTrace stackTrace) {
+    debugPrint('Could not select wardrobe photos: $error');
+    debugPrintStack(stackTrace: stackTrace);
+    _showGalleryMessage(
+      'Could not open the selected images or folder.',
+      isError: true,
+    );
+  }
+
   Future<void> _saveAllToPhoneGallery() async {
-    if (_savingAll || _items.isEmpty) return;
+    final itemsToSave = _inFolder(_folder);
+    if (_savingAll || itemsToSave.isEmpty) return;
     setState(() {
       _savingAll = true;
       _saveProgress = 0;
+      _saveTotal = itemsToSave.length;
     });
 
-    final permissionGranted =
-        await StorageService.requestGalleryPermission();
-    if (!mounted) return;
-    if (!permissionGranted) {
-      setState(() => _savingAll = false);
-      _showGalleryMessage(
-        'Allow photo access to save images to your phone gallery.',
-        isError: true,
-      );
-      return;
+    if (!kIsWeb) {
+      final permissionGranted = await StorageService.requestGalleryPermission();
+      if (!mounted) return;
+      if (!permissionGranted) {
+        setState(() => _savingAll = false);
+        _showGalleryMessage(
+          'Allow photo access to save images to your phone gallery.',
+          isError: true,
+        );
+        return;
+      }
     }
 
     var savedCount = 0;
     var failedCount = 0;
     String? firstError;
-    for (var index = 0; index < _items.length; index++) {
-      final path = _items[index]['imagePath']?.toString() ?? '';
-      final result = await StorageService.saveToPhoneGallery(File(path));
+    for (var index = 0; index < itemsToSave.length; index++) {
+      final item = itemsToSave[index];
+      final result = await _saveGalleryItem(item);
       if (result.saved) {
         savedCount++;
       } else {
@@ -1704,8 +2026,9 @@ class _GalleryPageState extends State<GalleryPage> {
     if (!mounted) return;
     setState(() => _savingAll = false);
     if (failedCount == 0) {
+      final destination = kIsWeb ? 'your downloads' : StorageService.albumName;
       _showGalleryMessage(
-        '$savedCount ${savedCount == 1 ? 'image' : 'images'} saved to ${StorageService.albumName}.',
+        '$savedCount ${savedCount == 1 ? 'image' : 'images'} saved to $destination.',
       );
     } else {
       final errorDetails = firstError == null ? '' : ' $firstError';
@@ -1714,6 +2037,41 @@ class _GalleryPageState extends State<GalleryPage> {
         isError: true,
       );
     }
+  }
+
+  Future<GallerySaveResult> _saveGalleryItem(Map<String, dynamic> item) async {
+    final path = item['imagePath']?.toString() ?? '';
+    if (!kIsWeb) {
+      return StorageService.saveToPhoneGallery(
+        File(path),
+        permissionAlreadyGranted: true,
+      );
+    }
+
+    final bytes = StorageService.decodeLocalImage(path);
+    if (bytes == null) {
+      return const GallerySaveResult(
+        saved: false,
+        error: 'The locally stored image could not be read.',
+      );
+    }
+    final mimeType = path.substring(5, path.indexOf(';'));
+    final extension = switch (mimeType) {
+      'image/png' => 'png',
+      'image/webp' => 'webp',
+      'image/gif' => 'gif',
+      _ => 'jpg',
+    };
+    final id = item['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch;
+    final result = await FilePicker.saveFile(
+      fileName: 'wardrobe_item_$id.$extension',
+      bytes: bytes,
+      mimeType: mimeType,
+    );
+    return GallerySaveResult(
+      saved: result != null,
+      error: result == null ? 'The browser did not save the image.' : null,
+    );
   }
 
   void _showGalleryMessage(String message, {bool isError = false}) {
@@ -1732,39 +2090,35 @@ class _GalleryPageState extends State<GalleryPage> {
 
     return Scaffold(
       backgroundColor: linen,
-      appBar: AppBar(
-        backgroundColor: linen,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
+      appBar: ModernAppBar(
+        title: 'Gallery',
         automaticallyImplyLeading: false,
-        title: Text(
-          'Gallery',
-          style: TextStyle(color: forestInk, fontWeight: FontWeight.w700, fontSize: 28),
-        ),
         actions: [
           IconButton(
-            tooltip: 'Upload item',
-            onPressed: () => showAddItemOptions(context),
-            icon: Icon(Icons.add_photo_alternate_rounded, color: forestInk),
+            tooltip: 'Import wardrobe photos',
+            onPressed: _isImporting ? null : _showImportOptions,
+            icon: const Icon(Icons.add_photo_alternate_rounded),
           ),
           const SizedBox(width: 8),
         ],
       ),
-      body: _loading
-          ? Center(child: CircularProgressIndicator(color: forestInk))
-          : Column(
-              children: [
-                _buildFolders(),
-                _buildSaveAllButton(),
-                Expanded(
-                  child: RefreshIndicator(
-                    color: forestInk,
-                    onRefresh: _load,
-                    child: shown.isEmpty ? _buildEmpty() : _buildGrid(shown),
+      body:
+          _loading
+              ? Center(child: CircularProgressIndicator(color: forestInk))
+              : Column(
+                children: [
+                  _buildFolders(),
+                  _buildSaveAllButton(),
+                  if (_isImporting) _buildImportProgressBanner(),
+                  Expanded(
+                    child: RefreshIndicator(
+                      color: forestInk,
+                      onRefresh: _load,
+                      child: shown.isEmpty ? _buildEmpty() : _buildGrid(shown),
+                    ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
     );
   }
 
@@ -1774,20 +2128,28 @@ class _GalleryPageState extends State<GalleryPage> {
       child: SizedBox(
         width: double.infinity,
         child: FilledButton.icon(
-          onPressed: _items.isEmpty || _savingAll
-              ? null
-              : _saveAllToPhoneGallery,
-          icon: _savingAll
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.download_for_offline_outlined),
+          onPressed:
+              _inFolder(_folder).isEmpty || _savingAll
+                  ? null
+                  : _saveAllToPhoneGallery,
+          icon:
+              _savingAll
+                  ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                  : const Icon(Icons.download_for_offline_outlined),
           label: Text(
             _savingAll
-                ? 'Saving $_saveProgress of ${_items.length}…'
-                : 'Save all images to phone gallery',
+                ? 'Saving $_saveProgress of $_saveTotal…'
+                : _folder == _allFolder
+                ? kIsWeb
+                    ? 'Download all images'
+                    : 'Save all images to phone gallery'
+                : kIsWeb
+                ? 'Download $_folder images'
+                : 'Save $_folder to phone gallery',
           ),
           style: FilledButton.styleFrom(
             backgroundColor: forestInk,
@@ -1795,6 +2157,43 @@ class _GalleryPageState extends State<GalleryPage> {
             padding: const EdgeInsets.symmetric(vertical: 14),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildImportProgressBanner() {
+    final pct = _importTotal == 0 ? 0.0 : _importProgress / _importTotal;
+    return Container(
+      width: double.infinity,
+      color: forestInk.withValues(alpha: 0.08),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.import_export, color: forestInk, size: 20),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Importing item $_importProgress of $_importTotal',
+                  style: TextStyle(
+                    color: forestInk,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: pct,
+            backgroundColor: forestInk.withValues(alpha: 0.2),
+            color: forestInk,
+            minHeight: 6,
+          ),
+        ],
       ),
     );
   }
@@ -1808,20 +2207,25 @@ class _GalleryPageState extends State<GalleryPage> {
         children: [
           for (final folder in _folders)
             GestureDetector(
-              onTap: () => setState(() => _folder = folder),
+              onTap: _savingAll ? null : () => setState(() => _folder = folder),
               child: Container(
                 width: 108,
                 margin: const EdgeInsets.only(right: 10),
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: _folder == folder ? forestInk : forestInk.withValues(alpha: 0.06),
+                  color:
+                      _folder == folder
+                          ? forestInk
+                          : forestInk.withValues(alpha: 0.06),
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(
-                      _folder == folder ? Icons.folder_open_rounded : Icons.folder_rounded,
+                      _folder == folder
+                          ? Icons.folder_open_rounded
+                          : Icons.folder_rounded,
                       size: 30,
                       color: _folder == folder ? linen : forestInk,
                     ),
@@ -1840,7 +2244,8 @@ class _GalleryPageState extends State<GalleryPage> {
                       '${_inFolder(folder).length}',
                       style: TextStyle(
                         fontSize: 11,
-                        color: (_folder == folder ? linen : forestInk).withValues(alpha: 0.7),
+                        color: (_folder == folder ? linen : forestInk)
+                            .withValues(alpha: 0.7),
                       ),
                     ),
                   ],
@@ -1864,6 +2269,9 @@ class _GalleryPageState extends State<GalleryPage> {
       itemCount: items.length,
       itemBuilder: (_, index) {
         final item = items[index];
+        final imageProvider = StorageService.imageProviderForPath(
+          item['imagePath']?.toString() ?? '',
+        );
         return GestureDetector(
           onTap: () => _openItem(item),
           child: Container(
@@ -1873,11 +2281,10 @@ class _GalleryPageState extends State<GalleryPage> {
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: softSage.withValues(alpha: 0.2)),
             ),
-            child: Image.file(
-              File(item['imagePath'].toString()),
-              fit: BoxFit.contain,
-              cacheWidth: 400,
-            ),
+            child:
+                imageProvider == null
+                    ? Icon(Icons.broken_image_outlined, color: forestInk)
+                    : Image(image: imageProvider, fit: BoxFit.contain),
           ),
         );
       },
@@ -1894,7 +2301,11 @@ class _GalleryPageState extends State<GalleryPage> {
         Text(
           'No uploads yet',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: forestInk),
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            color: forestInk,
+          ),
         ),
         const SizedBox(height: 8),
         Text(

@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
@@ -12,7 +10,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 import '../../utils/constants.dart';
 import '../../widgets/modern_app_bar.dart';
+import '../../widgets/app_drawer.dart';
+import '../services/local_db.dart';
+import '../services/storage_service.dart';
 import '../services/weather_service.dart';
+import '../services/wardrobe_ai_service.dart';
 import '../widgets/weather_background.dart';
 
 class WeatherPage extends StatefulWidget {
@@ -147,17 +149,6 @@ class _WeatherPageState extends State<WeatherPage>
     _loadWeather(force: true);
   }
 
-  String _recipientName() {
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      final name = user?.displayName?.trim() ?? '';
-      if (name.isNotEmpty) return name;
-      return user?.email ?? '';
-    } catch (_) {
-      return '';
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return VisibilityDetector(
@@ -170,39 +161,20 @@ class _WeatherPageState extends State<WeatherPage>
           child: Scaffold(
             extendBodyBehindAppBar: true,
             backgroundColor: Colors.transparent,
-            appBar: AppBar(
-              title: Text(
-                'Weather',
-                style: TextStyle(
-                  color: forestInk,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 22,
-                  letterSpacing: -0.3,
-                  shadows: [
-                    Shadow(
-                      blurRadius: 4,
-                      color: Colors.black.withValues(alpha: 0.1),
-                    ),
-                  ],
-                ),
-              ),
+            appBar: ModernAppBar(
+              title: 'Weather',
               backgroundColor: Colors.transparent,
-              elevation: 0,
-              scrolledUnderElevation: 0,
               surfaceTintColor: Colors.transparent,
-              foregroundColor: forestInk,
+              toolbarHeight: kToolbarHeight,
               actions: [
                 IconButton(
                   tooltip: 'Enter location',
-                  icon: Icon(
-                    Icons.edit_location_alt_rounded,
-                    shadows: _shadows,
-                  ),
+                  icon: const Icon(Icons.edit_location_alt_rounded),
                   onPressed: _openLocationSearch,
                 ),
                 IconButton(
                   tooltip: 'Refresh',
-                  icon: Icon(Icons.refresh_rounded, shadows: _shadows),
+                  icon: const Icon(Icons.refresh_rounded),
                   onPressed: isLoading ? null : _loadWeather,
                 ),
               ],
@@ -553,14 +525,12 @@ class _WeatherPageState extends State<WeatherPage>
 
   Widget _addressCard(WeatherData w) {
     final a = w.address;
-    final recipient = _recipientName();
     final showBarangay =
         a.barangay.isNotEmpty ||
         a.country.isEmpty ||
         a.country.toLowerCase() == 'philippines';
 
     final rows = <(String, String)>[
-      ('Recipient Name', recipient),
       ('Building / Unit No.', a.buildingUnit),
       ('Street Name', a.street),
       if (showBarangay) ('Barangay', a.barangay),
@@ -586,7 +556,7 @@ class _WeatherPageState extends State<WeatherPage>
                 child: Icon(Icons.home_outlined, color: forestInk, size: 20),
               ),
               const SizedBox(width: 10),
-              const Expanded(
+              Expanded(
                 child: Text(
                   'Current address',
                   style: TextStyle(
@@ -601,7 +571,6 @@ class _WeatherPageState extends State<WeatherPage>
                 icon: Icon(Icons.copy_rounded, color: forestInk, size: 20),
                 onPressed: () {
                   final text = [
-                    if (recipient.isNotEmpty) recipient,
                     if (a.formatted.isNotEmpty) a.formatted,
                   ].join('\n');
                   Clipboard.setData(ClipboardData(text: text));
@@ -1053,7 +1022,7 @@ class _LocationSearchSheetState extends State<_LocationSearchSheet>
                     'e.g. "Brgy. San Roque, Antipolo, Rizal".',
                     style: TextStyle(
                       fontSize: 14,
-                      color: forestInk.withValues(alpha: 0.5),
+                      color: forestInk.withValues(alpha: 0.65),
                     ),
                   ),
                 ),
@@ -1649,6 +1618,7 @@ class _ManualBgRemoverPageState extends State<ManualBgRemoverPage>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: linen,
+      drawer: const AppDrawer(),
       body: SafeArea(
         child: FadeTransition(
           opacity: _fadeAnimation,
@@ -2090,7 +2060,7 @@ class _ManualBgRemoverPageState extends State<ManualBgRemoverPage>
         Text(
           leftLabel,
           style: TextStyle(
-            color: forestInk.withValues(alpha: 0.4),
+            color: forestInk.withValues(alpha: 0.55),
             fontSize: 11,
           ),
         ),
@@ -2226,12 +2196,18 @@ class _ChatMessage {
   });
 }
 
-class _ChatScreenState extends State<ChatScreen>
-    with SingleTickerProviderStateMixin {
+class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   final List<_ChatMessage> _messages = [];
   final TextEditingController _controller = TextEditingController();
+  final TextEditingController _occasionController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  late TabController _tabController;
   bool _isLoading = false;
+  bool _isRecommending = false;
+  bool _hasRequestedRecommendation = false;
+  String? _recommendationMessage;
+  String? _recommendationError;
+  List<Map<String, dynamic>> _recommendedItems = [];
 
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
@@ -2240,6 +2216,7 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(length: 2, vsync: this);
     _animationController = AnimationController(
       duration: const Duration(milliseconds: 600),
       vsync: this,
@@ -2258,8 +2235,10 @@ class _ChatScreenState extends State<ChatScreen>
 
   @override
   void dispose() {
+    _tabController.dispose();
     _animationController.dispose();
     _controller.dispose();
+    _occasionController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -2275,27 +2254,6 @@ class _ChatScreenState extends State<ChatScreen>
     });
   }
 
-  /// Builds the conversation history so the model remembers earlier turns.
-  List<Map<String, String>> _buildApiMessages() {
-    final history =
-        _messages
-            .where((m) => !m.isError)
-            .toList()
-            .reversed
-            .take(20)
-            .toList()
-            .reversed
-            .map(
-              (m) => {
-                'role': m.isUser ? 'user' : 'assistant',
-                'content': m.text,
-              },
-            )
-            .toList();
-
-    return history;
-  }
-
   Future<void> _sendMessage() async {
     final String text = _controller.text.trim();
     if (text.isEmpty || _isLoading) return;
@@ -2308,52 +2266,118 @@ class _ChatScreenState extends State<ChatScreen>
     _scrollToBottom();
 
     try {
-      final callable = FirebaseFunctions.instanceFor(
-        region: 'us-central1',
-      ).httpsCallable('chatWithWardrobeAI');
-      final result = await callable.call<Map<String, dynamic>>({
-        'messages': _buildApiMessages(),
+      final items = await DBHelper.instance.getItems();
+      final itemDetails = items
+          .take(40)
+          .map((item) {
+            final name = item['brand']?.toString().trim();
+            final category = item['mainCategory']?.toString().trim();
+            final subcategory = item['category']?.toString().trim();
+            final colors = item['colors']?.toString().trim();
+            return [
+              if (name != null && name.isNotEmpty) name,
+              if (category != null && category.isNotEmpty) category,
+              if (subcategory != null && subcategory.isNotEmpty) subcategory,
+              if (colors != null && colors.isNotEmpty) 'colors: $colors',
+            ].join(' - ');
+          })
+          .where((line) => line.isNotEmpty)
+          .join('; ');
+      final wardrobeSummary =
+          items.isEmpty
+              ? 'The user has no saved wardrobe items yet.'
+              : 'The user has ${items.length} saved item(s). '
+                  '${itemDetails.isEmpty ? 'No names or categories are available.' : 'Items: $itemDetails'}'
+                  '${items.length > 40 ? '; only the first 40 are listed' : ''}.';
+      final conversation =
+          _messages
+              .where((message) => !message.isError)
+              .map(
+                (message) => {
+                  'role': message.isUser ? 'user' : 'assistant',
+                  'content': message.text,
+                },
+              )
+              .toList();
+      final recentConversation =
+          conversation.length > 12
+              ? conversation.sublist(conversation.length - 12)
+              : conversation;
+      final reply = await WardrobeAiService.reply(
+        conversation: recentConversation,
+        wardrobeSummary: wardrobeSummary,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _messages.add(_ChatMessage(text: reply, isUser: false));
+        _isLoading = false;
       });
-      final content = result.data['reply'];
-      if (content is! String || content.trim().isEmpty) {
-        throw StateError('The AI service returned an empty response.');
+    } catch (e) {
+      _showError('Could not get an AI response: $e');
+    }
+    _scrollToBottom();
+  }
+
+  Future<void> _generateRecommendation() async {
+    if (_isRecommending) return;
+    setState(() {
+      _isRecommending = true;
+      _hasRequestedRecommendation = true;
+      _recommendationError = null;
+      _recommendationMessage = null;
+      _recommendedItems = [];
+    });
+
+    try {
+      final items = await DBHelper.instance.getItems();
+      final photographedItems = items.where(StorageService.hasPhoto).toList();
+      if (photographedItems.isEmpty) {
+        throw StateError(
+          'Add photos to your wardrobe before asking for an outfit recommendation.',
+        );
+      }
+
+      final recommendation = await WardrobeAiService.recommendOutfit(
+        items: photographedItems,
+        occasion: _occasionController.text,
+      );
+      final itemsById = <int, Map<String, dynamic>>{};
+      for (final item in photographedItems) {
+        final id = int.tryParse(item['id']?.toString() ?? '');
+        if (id != null) itemsById[id] = item;
+      }
+      final recommendedItems =
+          recommendation.itemIds
+              .map((id) => itemsById[id])
+              .whereType<Map<String, dynamic>>()
+              .toList();
+      if (recommendedItems.isEmpty) {
+        throw const FormatException(
+          'The AI did not select any of your saved wardrobe photos.',
+        );
       }
 
       if (!mounted) return;
       setState(() {
-        _messages.add(_ChatMessage(text: content.trim(), isUser: false));
-        _isLoading = false;
+        _recommendationMessage = recommendation.message;
+        _recommendedItems = recommendedItems;
+        _isRecommending = false;
       });
-    } on TimeoutException {
-      _showError('The request timed out. Please try again.');
-    } on FirebaseFunctionsException catch (error) {
-      switch (error.code) {
-        case 'unauthenticated':
-          _showError('Please sign in again to use AI chat.');
-          break;
-        case 'resource-exhausted':
-          _showError('The AI service is busy. Please try again shortly.');
-          break;
-        case 'deadline-exceeded':
-        case 'unavailable':
-          _showError('The AI service timed out. Please try again.');
-          break;
-        case 'invalid-argument':
-          _showError(
-            'That message could not be sent. Please shorten it and try again.',
-          );
-          break;
-        default:
-          _showError(
-            'AI chat is temporarily unavailable. Please try again later.',
-          );
-      }
-    } catch (e) {
-      _showError(
-        'Something went wrong. Check your internet connection and try again.',
-      );
+    } catch (error, stackTrace) {
+      debugPrint('Could not generate an outfit recommendation: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (!mounted) return;
+      setState(() {
+        _recommendationError =
+            error is StateError
+                ? error.message.toString()
+                : error is FormatException
+                ? error.message
+                : 'Could not get a recommendation. Check your connection and try again.';
+        _isRecommending = false;
+      });
     }
-    _scrollToBottom();
   }
 
   void _showError(String msg) {
@@ -2365,23 +2389,202 @@ class _ChatScreenState extends State<ChatScreen>
     _scrollToBottom();
   }
 
+  Widget _buildRecommendationTab() {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Get an outfit from your wardrobe',
+            style: TextStyle(
+              color: colors.onSurface,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'AI uses item details to choose an outfit. Your photos stay on this device.',
+            style: TextStyle(color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _occasionController,
+            maxLength: 100,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              hintText: 'Occasion or style (optional)',
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            onPressed: _isRecommending ? null : _generateRecommendation,
+            icon:
+                _isRecommending
+                    ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                    : const Icon(Icons.auto_awesome_rounded),
+            label: Text(
+              _isRecommending
+                  ? 'Choosing your outfit...'
+                  : 'Recommend an outfit',
+            ),
+          ),
+          const SizedBox(height: 16),
+          Expanded(child: _buildRecommendationResult()),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecommendationResult() {
+    final colors = Theme.of(context).colorScheme;
+    if (_isRecommending) {
+      return Center(child: CircularProgressIndicator(color: colors.primary));
+    }
+
+    if (_recommendationError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(
+            _recommendationError!,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.error),
+          ),
+        ),
+      );
+    }
+
+    if (!_hasRequestedRecommendation || _recommendationMessage == null) {
+      return Center(
+        child: Text(
+          'Ask for an outfit to see matching photos from your wardrobe.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: colors.onSurfaceVariant),
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: SelectableText(
+                _recommendationMessage!,
+                style: TextStyle(
+                  color: colors.onSurface,
+                  fontSize: 16,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Your outfit',
+            style: TextStyle(
+              color: colors.onSurface,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 200,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _recommendedItems.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder:
+                  (context, index) =>
+                      _buildRecommendedItemCard(_recommendedItems[index]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecommendedItemCard(Map<String, dynamic> item) {
+    final colors = Theme.of(context).colorScheme;
+    final imagePath = item['imagePath']?.toString() ?? '';
+    final imageProvider = StorageService.imageProviderForPath(imagePath);
+    final title = item['category']?.toString().trim();
+    final subtitle = item['brand']?.toString().trim();
+
+    return SizedBox(
+      width: 160,
+      child: Card(
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child:
+                  imageProvider == null
+                      ? Icon(
+                        Icons.checkroom_rounded,
+                        size: 44,
+                        color: colors.onSurfaceVariant,
+                      )
+                      : Image(
+                        image: imageProvider,
+                        fit: BoxFit.cover,
+                        errorBuilder:
+                            (_, _, _) => Center(
+                              child: Icon(
+                                Icons.broken_image_outlined,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                      ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title == null || title.isEmpty ? 'Wardrobe item' : title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colors.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle.isNotEmpty)
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildBubble(_ChatMessage message, int index) {
     final bool isUser = message.isUser;
     final bool isError = message.isError;
-
-    final Color bubbleColor =
-        isUser
-            ? forestInk
-            : isError
-            ? Colors.red.shade50
-            : softSage.withValues(alpha: 0.15);
-
-    final Color textColor =
-        isUser
-            ? linen
-            : isError
-            ? Colors.red.shade900
-            : forestInk;
+    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
+    final Color bubbleColor = isUser ? Colors.black : Colors.white;
+    final Color textColor = isUser ? Colors.white : Colors.black;
 
     return AnimatedBuilder(
       animation: _animationController,
@@ -2417,12 +2620,13 @@ class _ChatScreenState extends State<ChatScreen>
                       bottomLeft: Radius.circular(isUser ? 18 : 4),
                       bottomRight: Radius.circular(isUser ? 4 : 18),
                     ),
-                    border:
-                        isError
-                            ? Border.all(color: Colors.red.shade200)
-                            : Border.all(
-                              color: softSage.withValues(alpha: 0.2),
-                            ),
+                    border: Border.all(
+                      color:
+                          isDarkMode && isUser
+                              ? Colors.white
+                              : Colors.black.withValues(alpha: 0.12),
+                      width: isError ? 2 : 1,
+                    ),
                   ),
                   child: SelectableText(
                     message.text,
@@ -2472,6 +2676,7 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Widget _buildEmptyState() {
+    final textColor = Theme.of(context).colorScheme.onSurface;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -2505,12 +2710,9 @@ class _ChatScreenState extends State<ChatScreen>
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'e.g. "What should I wear to a summer wedding?"',
+                  'Your wardrobe details and messages are sent to Groq AI for replies. Photos are not sent.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 15,
-                    color: forestInk.withValues(alpha: 0.5),
-                  ),
+                  style: TextStyle(fontSize: 15, color: textColor),
                 ),
               ],
             ),
@@ -2523,6 +2725,7 @@ class _ChatScreenState extends State<ChatScreen>
   /// Send button built without a FloatingActionButton, so it has no Hero
   /// and can't clash with other screens' FABs during navigation.
   Widget _buildSendButton() {
+    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
       decoration: BoxDecoration(
@@ -2539,15 +2742,23 @@ class _ChatScreenState extends State<ChatScreen>
                 ],
       ),
       child: Material(
-        color: _isLoading ? softSage.withValues(alpha: 0.5) : forestInk,
+        color:
+            _isLoading
+                ? Colors.grey
+                : isDarkMode
+                ? Colors.white
+                : Colors.black,
         borderRadius: BorderRadius.circular(20),
         child: InkWell(
           borderRadius: BorderRadius.circular(20),
           onTap: _isLoading ? null : _sendMessage,
-          child: const SizedBox(
+          child: SizedBox(
             width: 56,
             height: 56,
-            child: Icon(Icons.send_rounded, color: linen),
+            child: Icon(
+              Icons.send_rounded,
+              color: isDarkMode ? Colors.black : Colors.white,
+            ),
           ),
         ),
       ),
@@ -2557,99 +2768,150 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   Widget build(BuildContext context) {
     final int itemCount = _messages.length + (_isLoading ? 1 : 0);
+    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
+    final colors = Theme.of(context).colorScheme;
+    final textColor = isDarkMode ? Colors.white : Colors.black;
+    final inputColor = isDarkMode ? Colors.black : Colors.white;
 
     return Scaffold(
       backgroundColor: linen,
+      drawer: const AppDrawer(),
       appBar: ModernAppBar(
-        title: 'AI Wardrobe Assistant',
+        title: 'Porma',
         centerTitle: false,
         backgroundColor: linen,
         elevation: 0,
-        leading: Container(
-          margin: const EdgeInsets.all(8),
-          padding: const EdgeInsets.all(2),
-          decoration: BoxDecoration(
-            color: forestInk.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(Icons.auto_awesome_rounded, color: forestInk, size: 22),
+        leading: IconButton(
+          tooltip: 'Back',
+          onPressed: () => Navigator.maybePop(context),
+          icon: Icon(Icons.arrow_back_rounded, color: forestInk),
         ),
       ),
       body: SafeArea(
         child: Column(
           children: [
-            Expanded(
-              child:
-                  itemCount == 0
-                      ? _buildEmptyState()
-                      : ListView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.all(16),
-                        itemCount: itemCount,
-                        itemBuilder: (context, index) {
-                          if (index == _messages.length) {
-                            return _buildTypingBubble();
-                          }
-                          return _buildBubble(_messages[index], index);
-                        },
-                      ),
-            ),
-            // Input area
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              decoration: BoxDecoration(
-                color: linen,
-                border: Border(
-                  top: BorderSide(
-                    color: softSage.withValues(alpha: 0.2),
-                    width: 1,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Material(
+                color: weatherSurface,
+                borderRadius: BorderRadius.circular(18),
+                child: TabBar(
+                  controller: _tabController,
+                  dividerColor: Colors.transparent,
+                  indicatorSize: TabBarIndicatorSize.tab,
+                  indicatorPadding: const EdgeInsets.all(4),
+                  indicator: BoxDecoration(
+                    color: colors.primary.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(14),
                   ),
+                  labelColor: colors.onSurface,
+                  unselectedLabelColor: colors.onSurfaceVariant,
+                  labelStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  tabs: const [
+                    Tab(
+                      icon: Icon(Icons.chat_bubble_outline_rounded, size: 18),
+                      text: 'Chat with AI',
+                    ),
+                    Tab(
+                      icon: Icon(Icons.checkroom_rounded, size: 18),
+                      text: 'AI Dress Recommendations',
+                    ),
+                  ],
                 ),
               ),
-              child: Row(
+            ),
+            Expanded(
+              child: TabBarView(
+                controller: _tabController,
                 children: [
-                  Expanded(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(
-                          color: softSage.withValues(alpha: 0.3),
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: forestInk.withValues(alpha: 0.04),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
+                  Column(
+                    children: [
+                      Expanded(
+                        child:
+                            itemCount == 0
+                                ? _buildEmptyState()
+                                : ListView.builder(
+                                  controller: _scrollController,
+                                  padding: const EdgeInsets.all(16),
+                                  itemCount: itemCount,
+                                  itemBuilder: (context, index) {
+                                    if (index == _messages.length) {
+                                      return _buildTypingBubble();
+                                    }
+                                    return _buildBubble(
+                                      _messages[index],
+                                      index,
+                                    );
+                                  },
+                                ),
                       ),
-                      child: TextField(
-                        controller: _controller,
-                        minLines: 1,
-                        maxLines: 4,
-                        textInputAction: TextInputAction.send,
-                        textCapitalization: TextCapitalization.sentences,
-                        style: TextStyle(color: forestInk, fontSize: 16),
-                        decoration: InputDecoration(
-                          hintText: 'Ask about wardrobe suggestions...',
-                          hintStyle: TextStyle(
-                            color: forestInk.withValues(alpha: 0.4),
-                          ),
-                          filled: true,
-                          fillColor: Colors.transparent,
-                          border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 12,
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                        decoration: BoxDecoration(
+                          color: linen,
+                          border: Border(
+                            top: BorderSide(
+                              color: softSage.withValues(alpha: 0.2),
+                              width: 1,
+                            ),
                           ),
                         ),
-                        onSubmitted: (_) => _sendMessage(),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: inputColor,
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                    color: softSage.withValues(alpha: 0.3),
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: forestInk.withValues(alpha: 0.04),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: TextField(
+                                  controller: _controller,
+                                  minLines: 1,
+                                  maxLines: 4,
+                                  textInputAction: TextInputAction.send,
+                                  textCapitalization:
+                                      TextCapitalization.sentences,
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontSize: 16,
+                                  ),
+                                  decoration: InputDecoration(
+                                    hintText:
+                                        'Ask about your saved wardrobe...',
+                                    hintStyle: TextStyle(color: textColor),
+                                    filled: true,
+                                    fillColor: Colors.transparent,
+                                    border: InputBorder.none,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 20,
+                                      vertical: 12,
+                                    ),
+                                  ),
+                                  onSubmitted: (_) => _sendMessage(),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            _buildSendButton(),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                  const SizedBox(width: 12),
-                  _buildSendButton(),
+                  _buildRecommendationTab(),
                 ],
               ),
             ),
