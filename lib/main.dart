@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'screens/home_page.dart';
 import 'screens/account_pages.dart';
 import 'screens/onboarding_page.dart';
+import 'screens/plan_page.dart';
 import 'services/weather_service.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -269,13 +270,46 @@ class _DigitalClosetAppState extends State<DigitalClosetApp> {
                         ? OnboardingPage(onComplete: _completeOnboarding)
                         : !_accountSetupComplete
                             ? const AccountSetupPage()
-                            : const HomePage(),
+                            : const PlanStartPage(),
             routes: {
-              '/home': (context) => const HomePage(),
+              '/home': (context) => const PlanStartPage(),
               '/settings': (context) => const SettingsPage(),
               '/edit-profile': (context) => const EditProfilePage(),
             },
           ),
     );
   }
+}
+
+/// Shows the home screen and opens the Plan screen on top of it,
+/// once each time the app is started. Back from Plan returns to home.
+class PlanStartPage extends StatefulWidget {
+  const PlanStartPage({super.key});
+
+  @override
+  State<PlanStartPage> createState() => _PlanStartPageState();
+}
+
+class _PlanStartPageState extends State<PlanStartPage> {
+  static bool _planOpened = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_planOpened) return;
+    _planOpened = true;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Navigator.of(context).push(
+        PageRouteBuilder<void>(
+          pageBuilder: (_, __, ___) => const PlanPage(),
+          transitionDuration: Duration.zero, // no flash of the home screen
+        ),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => const HomePage();
 }

@@ -1,17 +1,16 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:closet_mate/utils/wardrobe_categories.dart';
-import '../../utils/constants.dart';
+import '../utils/constants.dart';
 import '../services/local_db.dart';
 import '../services/storage_service.dart';
 import 'onboarding_page.dart';
 import 'outfit_pages.dart';
 import 'wardrobe_pages.dart';
 import '../widgets/app_drawer.dart';
+import 'weather_scaffold.dart';
 
 // ============================================================
 // Shared helpers (used by the navbar too)
@@ -158,8 +157,6 @@ class _ProfileTabState extends State<ProfileTab>
   String? _selectedCategory; // null = show all uploads
   bool _isLoading = true;
   String? _loadError;
-  String? _userName;
-  String? _userEmail;
   final TextEditingController _searchController = TextEditingController();
   bool _isSearching = false;
 
@@ -201,9 +198,6 @@ class _ProfileTabState extends State<ProfileTab>
     if (!mounted) return;
 
     try {
-      final prefs = await SharedPreferences.getInstance().timeout(_loadTimeout);
-      final userName = prefs.getString('profile_full_name');
-      final userEmail = prefs.getString('profile_email');
 
       final items = await _dbHelper.getItems().timeout(_loadTimeout);
       final outfits = await _dbHelper.getAllOutfits().timeout(_loadTimeout);
@@ -224,8 +218,6 @@ class _ProfileTabState extends State<ProfileTab>
         _items = items;
         _outfits = outfits;
         _categorizedItems = categorized;
-        _userName = userName;
-        _userEmail = userEmail;
         _loadError = null;
         _isLoading = false;
       });
@@ -283,106 +275,21 @@ class _ProfileTabState extends State<ProfileTab>
     );
   }
 
-  /// App bar with drawer, profile picture, name, weather indicator,
-  /// help (?) and search buttons.
-  PreferredSizeWidget _buildAppBar() {
-    return AppBar(
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      elevation: 0,
-      scrolledUnderElevation: 0,
-      surfaceTintColor: Colors.transparent,
-      foregroundColor: forestInk,
-      titleSpacing: 0,
-      title: Row(
-        children: [
-          const SizedBox(width: 16),
-          _ProfilePicture(radius: 18),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  _userName ?? 'Closet User',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _userEmail ?? '',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: forestInk.withValues(alpha: 0.5),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        // ── Weather indicator ─────────────────────────────────────
-        ValueListenableBuilder<WeatherAppearance>(
-          valueListenable: appWeatherAppearance,
-          builder: (context, weather, _) {
-            final condition = _weatherConditionName(weather.code);
-            final icon = _weatherIcon(weather.code, weather.isDay);
-            return _WeatherChip(
-              icon: icon,
-              condition: condition,
-            );
-          },
-        ),
-        const SizedBox(width: 10),
+  List<Widget> _buildBarActions() {
+    return [
         IconButton(
           icon: const Icon(Icons.help_outline_rounded),
           tooltip: 'Help',
           onPressed: _openOnboarding,
         ),
         IconButton(
-          icon: const Icon(Icons.search_rounded),
-          tooltip: 'Search',
+          icon: Icon(
+            _isSearching ? Icons.close_rounded : Icons.search_rounded,
+          ),
+          tooltip: _isSearching ? 'Close search' : 'Search',
           onPressed: _toggleSearch,
         ),
-        const SizedBox(width: 8),
-      ],
-    );
-  }
-
-  /// Human-friendly condition name from a WMO weather code.
-  String _weatherConditionName(int code) {
-    if (code == 0 || code == 1) return 'Clear';
-    if (code == 2) return 'Partly cloudy';
-    if (code == 3) return 'Overcast';
-    if (code == 45 || code == 48) return 'Fog';
-    if (code >= 51 && code <= 67) return 'Rain';
-    if (code >= 80 && code <= 82) return 'Rain showers';
-    if (code >= 71 && code <= 77) return 'Snow';
-    if (code == 85 || code == 86) return 'Snow showers';
-    if (code >= 95) return 'Thunderstorm';
-    return 'Clear';
-  }
-
-  /// Icon for a weather code and day/night flag.
-  IconData _weatherIcon(int code, bool isDay) {
-    if (code == 0) return isDay ? Icons.wb_sunny_rounded : Icons.nights_stay_rounded;
-    if (code == 1) return isDay ? Icons.wb_sunny_rounded : Icons.nights_stay_rounded;
-    if (code == 2) return isDay ? Icons.wb_sunny_rounded : Icons.nights_stay_rounded;
-    if (code == 3) return Icons.wb_cloudy_rounded;
-    if (code == 45 || code == 48) return Icons.wb_twilight_rounded;
-    if (code >= 51 && code <= 67) return Icons.grain_rounded;
-    if (code >= 80 && code <= 82) return Icons.grain_rounded;
-    if (code >= 71 && code <= 77) return Icons.ac_unit_rounded;
-    if (code == 85 || code == 86) return Icons.ac_unit_rounded;
-    if (code >= 95) return Icons.thunderstorm_rounded;
-    return Icons.wb_sunny_rounded;
+    ];
   }
 
   Future<void> _openItem(Map<String, dynamic> item) async {
@@ -479,8 +386,9 @@ class _ProfileTabState extends State<ProfileTab>
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return Scaffold(
-        backgroundColor: Theme.of(context).colorScheme.surface,
+      return WeatherScaffold(
+        showWeather: true,
+        drawer: const AppDrawer(current: 0),
         body: Center(
           child: CircularProgressIndicator(
             color: Theme.of(context).colorScheme.primary,
@@ -491,8 +399,9 @@ class _ProfileTabState extends State<ProfileTab>
 
     if (_loadError != null) {
       final colors = Theme.of(context).colorScheme;
-      return Scaffold(
-        backgroundColor: colors.surface,
+      return WeatherScaffold(
+        showWeather: true,
+        drawer: const AppDrawer(current: 0),
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
@@ -525,10 +434,10 @@ class _ProfileTabState extends State<ProfileTab>
       );
     }
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      drawer: const AppDrawer(),
-      appBar: _buildAppBar(),
+    return WeatherScaffold(
+      actions: _buildBarActions(),
+      showWeather: true,
+      drawer: const AppDrawer(current: 0),
       body: FadeTransition(
         opacity: _fadeAnimation,
         child: SlideTransition(
@@ -622,84 +531,6 @@ class _ProfileTabState extends State<ProfileTab>
       default:
         return const Color(0xFF74C69D);
     }
-  }
-}
-
-// ============ Weather chip for app bar ============
-
-class _WeatherChip extends StatelessWidget {
-  final IconData icon;
-  final String condition;
-
-  const _WeatherChip({required this.icon, required this.condition});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: weatherSurface.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: forestInk.withValues(alpha: 0.15)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: forestInk),
-          const SizedBox(width: 6),
-          Text(
-            condition,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: forestInk,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Profile picture widget that loads the saved image from SharedPreferences.
-class _ProfilePicture extends StatelessWidget {
-  final double radius;
-  const _ProfilePicture({this.radius = 24});
-
-  Future<ImageProvider?> _loadImage() async {
-    final prefs = await SharedPreferences.getInstance();
-    final base64 = prefs.getString('profile_image_base64');
-    final path = prefs.getString('profile_image_path');
-    if (path != null && path.isNotEmpty) {
-      return FileImage(File(path));
-    }
-    if (base64 != null && base64.isNotEmpty) {
-      try {
-        return MemoryImage(base64Decode(base64));
-      } catch (_) {
-        return null;
-      }
-    }
-    return null;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<ImageProvider?>(
-      future: _loadImage(),
-      builder: (context, snap) {
-        final image = snap.data;
-        return CircleAvatar(
-          radius: radius,
-          backgroundColor: weatherSurface,
-          backgroundImage: image,
-          child: image == null
-              ? Icon(Icons.person_rounded, color: forestInk, size: radius * 1.6)
-              : null,
-        );
-      },
-    );
   }
 }
 

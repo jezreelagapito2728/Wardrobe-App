@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
-import '../../utils/constants.dart';
-import 'account_pages.dart';
-import 'outfit_pages.dart';
+import '../utils/constants.dart';
+import 'browse_page.dart';
+import 'gallery_page.dart';
 import 'profile_tab.dart';
-import 'utility_pages.dart';
-import 'wardrobe_pages.dart';
+import 'settings_page.dart';
 import '../widgets/app_drawer.dart';
 
 class HomePage extends StatefulWidget {
@@ -39,14 +38,6 @@ class _HomePageState extends State<HomePage> {
         if (mounted) showAddItemOptions(context);
       });
     }
-  }
-
-  Future<void> _openCreate() async {
-    final result = await Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => CreateOutfitPage()),
-    );
-    if (result == true) wardrobeRefresh.value++;
   }
 
   @override
