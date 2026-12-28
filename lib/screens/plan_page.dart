@@ -797,6 +797,8 @@ class _PlanPageState extends State<PlanPage> {
                     const SizedBox(height: 12),
                   ],
                   _buildLocationCard(() => Navigator.pop(sheetContext)),
+                  const SizedBox(height: 12),
+                  _card(child: const WeatherColorGuide()),
                 ],
               ),
             ),

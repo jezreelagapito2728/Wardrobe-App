@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -260,6 +261,8 @@ void _showWeatherPopup(BuildContext context) {
                         ),
                     ],
                     const SizedBox(height: 20),
+                    const WeatherColorGuide(),
+                    const SizedBox(height: 20),
                     FilledButton.icon(
                       onPressed: loading ? null : _fetchWeather,
                       icon: const Icon(Icons.refresh_rounded),
@@ -477,6 +480,135 @@ class WeatherScaffold extends StatelessWidget {
                 ],
               ),
             ),
+      ),
+    );
+  }
+}
+/// Guide to the background color used for each kind of weather.
+/// Colors come from [skyTheme], so the guide always matches the screen.
+class WeatherColorGuide extends StatelessWidget {
+  const WeatherColorGuide({super.key});
+
+  // (weather, color name, sample weather code, night)
+  static const _entries = <(String, String, int, bool)>[
+    ('Clear or mostly clear (day)', 'Sky blue to warm yellow', 0, false),
+    ('Partly cloudy (day)', 'Soft blue to cream', 2, false),
+    ('Overcast (day)', 'Blue gray to off-white', 3, false),
+    ('Clear or partly cloudy (night)', 'Midnight blue to violet', 0, true),
+    ('Overcast (night)', 'Dark slate to gray blue', 3, true),
+    ('Foggy', 'Gray to pale gray', 45, false),
+    ('Drizzle, rain or showers', 'Deep blue to steel blue', 61, false),
+    ('Snow', 'Ice blue to white', 71, false),
+    ('Thunderstorm', 'Dark indigo to purple', 95, false),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder(
+      valueListenable: currentWeather,
+      builder: (context, weather, _) {
+        final hour = DateTime.now().hour;
+        final current =
+            weather == null
+                ? null
+                : skyTheme(weather.code, hour < 6 || hour >= 18).colors;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Background color guide',
+              style: TextStyle(
+                color: forestInk,
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'The screen background changes with the current weather. '
+              'Night colors apply from 6 PM to 6 AM.',
+              style: TextStyle(
+                color: forestInk.withValues(alpha: 0.7),
+                fontSize: 13,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 10),
+            for (final (title, colorName, code, night) in _entries)
+              _row(title, colorName, skyTheme(code, night).colors, current),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _row(
+    String title,
+    String colorName,
+    List<Color> colors,
+    List<Color>? current,
+  ) {
+    final active = listEquals(colors, current);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: active ? forestInk : Colors.transparent,
+          width: 2,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 56,
+            height: 40,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: forestInk.withValues(alpha: 0.2)),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: colors,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: forestInk,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  colorName,
+                  style: TextStyle(
+                    color: forestInk.withValues(alpha: 0.65),
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (active)
+            Text(
+              'Now',
+              style: TextStyle(
+                color: forestInk,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+        ],
       ),
     );
   }

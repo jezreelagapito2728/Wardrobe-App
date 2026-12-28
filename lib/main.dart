@@ -263,14 +263,7 @@ class _DigitalClosetAppState extends State<DigitalClosetApp> {
               ),
               visualDensity: VisualDensity.adaptivePlatformDensity,
             ),
-            home:
-                !_preferencesLoaded
-                    ? AppLoadingScreen(message: _loadingMessage)
-                    : !_onboardingComplete
-                        ? OnboardingPage(onComplete: _completeOnboarding)
-                        : !_accountSetupComplete
-                            ? const AccountSetupPage()
-                            : const PlanStartPage(),
+            home: _preferencesLoaded ? const PlanStartPage() : AppLoadingScreen(message: _loadingMessage),
             routes: {
               '/home': (context) => const PlanStartPage(),
               '/settings': (context) => const SettingsPage(),
